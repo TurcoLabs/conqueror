@@ -394,6 +394,9 @@ namespace Conqueror
         // TAA tutarsızlık sayacı (R16F, geçmişle aynı sırada): geçmiş kaç karedir üst üste komşuluk kutusunun dışında.
         // Jitter titremesi bir kare tutar bir kare tutmaz (güven sürer); hareket eden gölge üst üste tutmaz (güven kalkar)
         RenderTarget m_TAAState[2];
+        RenderTarget m_TAACoverage[2];      // 356: yerel TAA'nın birikmiş geometri kapsaması (Composite'te ton eşleyici tabanı)
+        bool m_TAACoverageValid = false;
+        uint64_t m_TAACoverageFrame = ~0ull;
         uint32_t m_TAAFramebuffer[2] = { 0, 0 };     // renk 0: geçmiş, renk 1: durum
         // Zamansal kararlılık (tek kare yöntemleri): önceki çıktı + durum (titreme puanı, en yakın uzaklık), sıra sıra
         RenderTarget m_StabHistory[2];

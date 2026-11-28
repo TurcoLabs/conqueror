@@ -80,6 +80,7 @@ namespace Conqueror
     {
         for (auto* rt : { &m_HDR[0], &m_HDR[1], &m_SSR, &m_Fog, &m_Clouds, &m_DOFHalf, &m_DOFBlur, &m_History[0], &m_History[1], &m_Adapt[0], &m_Adapt[1],
                           &m_GI, &m_GITemp, &m_GIHistory[0], &m_GIHistory[1], &m_SSRHit, &m_SSRHistory[0], &m_SSRHistory[1], &m_CloudHistory[0], &m_CloudHistory[1], &m_TAAState[0], &m_TAAState[1],
+                          &m_TAACoverage[0], &m_TAACoverage[1],
                           &m_Velocity, &m_TAADebug, &m_TAADisplay, &m_Reactive, &m_StabHistory[0], &m_StabHistory[1], &m_StabState[0], &m_StabState[1], &m_FSR2Reactive, &m_FSR2PrevShadow, &m_EdgeMask[0], &m_EdgeMask[1] })
             DestroyTarget(*rt);
         m_StabValid = false;
@@ -596,6 +597,9 @@ namespace Conqueror
         RenderTarget& nextState = m_TAAState[1 - m_HistoryIndex];
         EnsureTarget(prevState, m_Width, m_Height, GL_RGBA16F);
         EnsureTarget(nextState, m_Width, m_Height, GL_RGBA16F);
+        // 356: birikmiş geometri kapsaması (TAA.cqsh CoverageOut)
+        EnsureTarget(m_TAACoverage[0], m_Width, m_Height, GL_R16F);
+        EnsureTarget(m_TAACoverage[1], m_Width, m_Height, GL_R16F);
         const bool hasVelocity = RenderObjectVelocity(camera);
         // NIS'ten önceki titreşim tutucu (RunStillHold) bu karenin hız tamponunu ve ışık değişimini kullanır
         m_FinalHasVelocity = hasVelocity;
@@ -619,10 +623,11 @@ namespace Conqueror
         if (separateDisplay)
             EnsureTarget(m_TAADisplay, m_Width, m_Height, GL_RGBA16F);
         {
-            const GLenum buffers[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, taaDebug ? (GLenum)GL_COLOR_ATTACHMENT2 : (GLenum)GL_NONE,
-                                        separateDisplay ? (GLenum)GL_COLOR_ATTACHMENT3 : (GLenum)GL_NONE };
-            glNamedFramebufferDrawBuffers(m_TAAFramebuffer[ni], 4, buffers);
+            const GLenum buffers[5] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, taaDebug ? (GLenum)GL_COLOR_ATTACHMENT2 : (GLenum)GL_NONE,
+                                        separateDisplay ? (GLenum)GL_COLOR_ATTACHMENT3 : (GLenum)GL_NONE, GL_COLOR_ATTACHMENT4 };
+            glNamedFramebufferDrawBuffers(m_TAAFramebuffer[ni], 5, buffers);
         }
+        glNamedFramebufferTexture(m_TAAFramebuffer[ni], GL_COLOR_ATTACHMENT4, m_TAACoverage[ni].Texture, 0);
         glNamedFramebufferTexture(m_TAAFramebuffer[ni], GL_COLOR_ATTACHMENT3, separateDisplay ? m_TAADisplay.Texture : 0, 0);
         glNamedFramebufferTexture(m_TAAFramebuffer[ni], GL_COLOR_ATTACHMENT0, next.Texture, 0);
         glNamedFramebufferTexture(m_TAAFramebuffer[ni], GL_COLOR_ATTACHMENT1, nextState.Texture, 0);
@@ -778,16 +783,21 @@ namespace Conqueror
         // Önceki karenin derinliği (açılma testi: pikselin kendi noktası önceki karede bir örtücünün arkasında mıydı)
         const bool prevDepth = PrevDepthUsable();
         shader->SetInt("u_PrevDepth", 8);
+        shader->SetInt("u_CoverageHistory", 9);
+        shader->SetInt("u_HasCoverageHistory", (m_TAACoverageValid && m_HistoryValid && m_HasPrevViewProj) ? 1 : 0);
         shader->SetInt("u_HasPrevDepth", prevDepth ? 1 : 0);
         shader->SetMat4("u_PrevInvViewProj", glm::inverse(m_HasPrevViewProj ? m_PrevViewProj : camera.Projection * camera.View));
         shader->SetMat4("u_ViewProjNow", camera.Projection * camera.View);
         BindTexture(8, prevDepth ? m_PrevDepth : 0);
+        BindTexture(9, m_TAACoverage[m_HistoryIndex].Texture);
         PostProcess::DrawFullscreenQuad();
         Renderer::GetStats().PostProcessPasses++;
         // Hata ayıklama görünümü: geçmiş etkilenmez, yalnız gösterilen görüntü renkli yol haritasıdır
         m_Source = taaDebug ? m_TAADebug.Texture : (separateDisplay ? m_TAADisplay.Texture : next.Texture);
         m_HistoryIndex = 1 - m_HistoryIndex;
         m_HistoryValid = true;
+        m_TAACoverageValid = true;
+        m_TAACoverageFrame = m_FrameIndex;
         m_TAAResolved = true;
     }
 

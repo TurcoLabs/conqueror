@@ -7555,6 +7555,60 @@ namespace Conqueror::Editor
             if (limit >= 0.0f && hf > limit) { err = std::string("over the limit: ") + line; return false; }
             return true;
         });
+        // image_seq_changes <prefix> <first> <last> x0 y0 x1 y1 [diff n] [max m]: screenshot_frames dizisinde (önek_N.png) art arda iki kare
+        // arasında bölgede n seviyeden (varsayılan 8) çok değişen piksel sayısının en çoğu ve toplamı; max verilirse en çok sayı onu aşınca FAIL
+        // (356: kamera dururken küpün gökyüzüne bakan kenarı dört karede bir parlıyordu)
+        Automation::RegisterCommand("image_seq_changes", [](const Args& a, std::string& err) {
+            if (a.size() < 8) { err = "image_seq_changes <prefix> <first> <last> x0 y0 x1 y1 [diff n] [max m]"; return false; }
+            const int first = std::atoi(a[2].c_str()), last = std::atoi(a[3].c_str());
+            const int x0 = std::atoi(a[4].c_str()), y0 = std::atoi(a[5].c_str()), x1 = std::atoi(a[6].c_str()), y1 = std::atoi(a[7].c_str());
+            int diffLimit = 8;
+            long limit = -1;
+            for (size_t k = 8; k + 1 < a.size(); k += 2)
+            {
+                if (a[k] == "diff") diffLimit = std::max(1, std::atoi(a[k + 1].c_str()));
+                else if (a[k] == "max") limit = std::atol(a[k + 1].c_str());
+            }
+            std::vector<unsigned char> prev;
+            int pw = 0, ph = 0;
+            long worst = 0, total = 0;
+            int worstFrame = -1, pairs = 0;
+            for (int f = first; f <= last; ++f)
+            {
+                int w = 0, h = 0, n = 0;
+                unsigned char* d = stbi_load((a[1] + "_" + std::to_string(f) + ".png").c_str(), &w, &h, &n, 1);
+                if (!d)
+                {
+                    prev.clear();
+                    continue;
+                }
+                std::vector<unsigned char> cur(d, d + (size_t)w * h);
+                stbi_image_free(d);
+                if (!prev.empty() && w == pw && h == ph)
+                {
+                    long count = 0;
+                    for (int y = std::max(y0, 0); y < std::min(y1, h); ++y)
+                        for (int x = std::max(x0, 0); x < std::min(x1, w); ++x)
+                        {
+                            const size_t i = (size_t)y * w + x;
+                            if (std::abs((int)cur[i] - (int)prev[i]) > diffLimit)
+                                ++count;
+                        }
+                    total += count;
+                    ++pairs;
+                    if (count > worst) { worst = count; worstFrame = f; }
+                }
+                prev.swap(cur);
+                pw = w;
+                ph = h;
+            }
+            if (pairs == 0) { err = "no frame pairs"; return false; }
+            char line[200];
+            std::snprintf(line, sizeof(line), "SEQ CHANGES frames %d-%d: most %ld pixels (frame %d), total %ld over %d pairs (> %d levels)", first, last, worst, worstFrame, total, pairs, diffLimit);
+            Automation::Report(line);
+            if (limit >= 0 && worst > limit) { err = std::string("over the limit: ") + line; return false; }
+            return true;
+        });
         // image_seq_flips <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [max %]: iki screenshot_frames dizisinde (aynı kamera yolu: başvuru
         // SSAA, sınanan kip) bölgede sınanan karenin başvurudan farkının art arda iki karede 8 seviyeden çok ve ters yönde değiştiği (ileri geri
         // titreyen) piksellerin kare başına oranı (344: FSR AA + NIS'te sağ tıkla yörüngede dönerken uzaktaki duvarın doku çizgileri titriyordu)

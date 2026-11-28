@@ -1841,6 +1841,11 @@ namespace Conqueror
         // 290: AO yalnız dolaylı aydınlığa (Unreal / HDRP); ek yoksa (AO görünümü, ortografik ...) bütün renge
         const uint32_t indirect = GetSceneIndirectTexture();
         composite->SetInt("u_Indirect", 5);
+        // 356: yerel TAA bu karede çözdüyse ton eşleyici tabanı onun birikmiş geometri kapsamasıyla (titreşimli derinlikten ikili karar
+        // gökyüzüne bakan kenarı titreşim döngüsüyle parlatıyordu)
+        const bool toeCoverage = m_TAAResolved && m_TAACoverageValid && m_TAACoverageFrame == m_FrameIndex && m_TAACoverage[m_HistoryIndex].Texture;
+        composite->SetInt("u_ToeCoverage", 6);
+        composite->SetInt("u_HasToeCoverage", toeCoverage ? 1 : 0);
         composite->SetInt("u_AOIndirectOnly", indirect && !m_AOView ? 1 : 0);
         composite->SetInt("u_AutoExposure", 4);
         composite->SetInt("u_UseAutoExposure", m_UseAutoExposure ? 1 : 0);
@@ -1875,6 +1880,7 @@ namespace Conqueror
         BindTexture(3, GetSceneDepthTexture());
         BindTexture(4, m_UseAutoExposure ? m_Adapt[m_AdaptIndex].Texture : 0);
         BindTexture(5, indirect);
+        BindTexture(6, toeCoverage ? m_TAACoverage[m_HistoryIndex].Texture : 0);
         PostProcess::DrawFullscreenQuad();
         Renderer::GetStats().PostProcessPasses++;
     }

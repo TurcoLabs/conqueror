@@ -30,6 +30,8 @@ uniform int u_UseAO = 0;
 uniform float u_DitherOffset = 0.0;   // 336: titreşim deseninin kaydırması (5.588238 x kare sırası; kamera dururken 0)
 // 290: AO yalnız dolaylı aydınlığa (sahnenin 4. eki, PBRForwardFragment.glsl): renk - dolaylı x (1 - AO). Ek yoksa eski yol (bütün renk)
 uniform sampler2D u_Indirect;
+uniform sampler2D u_ToeCoverage;      // 356: yerel TAA'nın birikmiş geometri kapsaması (Neutral ton eşleyicinin tabanı gökyüzüne uygulanmaz)
+uniform int u_HasToeCoverage = 0;
 uniform int u_AOIndirectOnly = 0;
 uniform float u_BloomIntensity = 0.6;
 uniform vec3 u_BloomTint = vec3(1.0);
@@ -178,7 +180,14 @@ void main()
     if (u_Tonemapper == 1 && u_LitScene == 0)
         color = clamp(color, 0.0, 1.0);
     else
-        color = Tonemap(color, (u_Tonemapper == 1 && texture(u_Depth, uv).r < 0.99999) ? 1.0 : 0.0);
+    {
+        // Taban yalnız geometriye: zamansal çözümden sonra (yerel TAA) kenar pikseli iki yüzeyin zamanla ortalanmış rengidir, payı da
+        // aynı birikimle (356); yoksa bu karenin derinliği
+        float toe = 0.0;
+        if (u_Tonemapper == 1)
+            toe = u_HasToeCoverage == 1 ? clamp(texture(u_ToeCoverage, uv).r, 0.0, 1.0) : (texture(u_Depth, uv).r < 0.99999 ? 1.0 : 0.0);
+        color = Tonemap(color, toe);
+    }
 
     if (u_UseGrading == 1)
     {

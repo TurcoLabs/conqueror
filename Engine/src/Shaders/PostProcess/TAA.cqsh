@@ -21,6 +21,13 @@ layout(location = 0) out vec4 FragColor;
 layout(location = 1) out vec4 StateOut;   // x hareket payı (son geçiş FXAA), y güneş gölgesi + 2 x geçmiş yaşı, z durgunluk yaşı (kare)
 layout(location = 3) out vec4 DisplayOut; // ekranda gösterilen renk (duman altındaki pikselde geçmişten ayrı; maske yokken kullanılmaz)
 layout(location = 2) out vec4 DebugOut;   // r.TAADebug: pikselin geçmiş yolu (geçmişe yazılmaz, yalnız gösterilir)
+// 356: pikselin geometri kapsaması (titreşimli örneklerinin sahne nesnesine düşen payı), rengiyle aynı süzgeç ve aynı geçmiş ağırlığıyla
+// birikir. Composite, Neutral ton eşleyicinin taban ofsetini (gökyüzüne uygulanmaz) buna göre uygular: eskiden bu karenin titreşimli
+// derinliğinden ikili karar veriliyordu; gökyüzüne bakan kenar pikseli renkte zamanla ortalanmış (yüzey + gökyüzü) iken titreşim örneği
+// gökyüzüne düştüğü karelerde ofset kalkıyor, küpün kenarı dört karede bir ~11 seviye parlıyordu
+layout(location = 4) out vec4 CoverageOut;
+uniform sampler2D u_CoverageHistory;
+uniform int u_HasCoverageHistory = 0;
 in vec2 v_UV;
 
 uniform sampler2D u_Current;
@@ -199,6 +206,7 @@ void main()
     vec3 curLin[9];
     vec3 curLinSum = vec3(0.0);   // 3x3'ün doğrusal (sıkıştırılmamış) renk toplamı: ışık değişiminde geçmişi ölçeklemek için
     vec3 narrowSum = vec3(0.0);   // dar süzgeç (kamera bir süredir duruyorken: ince ayrıntı daha net)
+    float narrowCoverage = 0.0;   // 356: dar süzgeçle geometri payı
     float narrowWeight = 0.0;
     float closestDepth = 1.0;
     vec2 closestUV = v_UV;
@@ -244,6 +252,7 @@ void main()
         maxCurL = max(maxCurL, Luminance(raw));
         float dep = texture(u_Depth, uv).r;
         sampleDepth[(y + 1) * 3 + (x + 1)] = dep;
+        narrowCoverage += dep < 0.99999 ? wn : 0.0;
         if (dep < closestDepth) { closestDepth = dep; closestUV = uv; }
         if (dep > farDepth) { farDepth = dep; farUV = uv; }
         if (dep >= 1.0)
@@ -264,6 +273,8 @@ void main()
         }
     }
     vec3 current = currentSum / max(weightSum, 1e-4);
+    const float coverageNow = narrowCoverage / max(narrowWeight, 1e-4);
+    CoverageOut = vec4(coverageNow, 0.0, 0.0, 1.0);
     // ±2 piksellik artı: gökyüzü kenarının ayak izi (kutu kenarın iki yüzünü de kapsar)
     vec3 emin = nmin, emax = nmax;
     bool skyNear = farDepth >= 1.0;
@@ -1093,6 +1104,9 @@ void main()
         feedback = max(feedback, u_Variant == 2 ? 0.96 : 0.9);
     }
     vec3 result = mix(RGBToYCoCg(current), history, feedback);
+    // 356: kapsama rengiyle aynı ağırlıkla (geçmişi aynı yerden)
+    if (u_HasCoverageHistory == 1)
+        CoverageOut = vec4(mix(coverageNow, texture(u_CoverageHistory, prevUV).r, feedback), 0.0, 0.0, 1.0);
     // Durum x: hareket payı (0..1, TAA + FXAA'da son geçiş FXAA'sı) + 2 x geçmişi reddedilen (yeni açılan / yüzeyi değişen)
     // piksel: TAA'nın orada yalnız bu karesi var, basamaklı kalırdı; son geçiş yalnız bu piksellere FXAA uygular
     // Son geçiş FXAA'sı açılan pikselin ilk iki karesinde (geçmiş henüz 1-2 kare: basamak birikimle tam kapanmadı)
