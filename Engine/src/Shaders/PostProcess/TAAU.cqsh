@@ -61,7 +61,9 @@ uniform int u_HasExactPrev = 0;
 uniform sampler2D u_ExactRange;
 uniform sampler2D u_ExactPrevRange;
 uniform sampler2D u_ExactFar;         // 334: iki yüzeyli pikselin 3x3'e düşmeyen uzak yüzeyinin rengi (ExactFill.cqsh; a 1: var)
-uniform int u_HasExactStill = 0;      // 314 / 330: kamera duruyor, u_ExactFar siluet yakınındaki pikselin örneği (a: ağırlığı, 0: yok)
+uniform int u_HasExactStill = 0;
+uniform sampler2D u_ExactHist;        // 352: hareket ederken geçmişin Lanczos-3 örneği (ExactFill.cqsh; a 1: tam derinlikle izlenen tek yüzeyli
+uniform int u_HasExactHist = 0;       // piksel, 2: 3x3'ün en yakın derinliğinin kamera hareketi, 0: yok)      // 314 / 330: kamera duruyor, u_ExactFar siluet yakınındaki pikselin örneği (a: ağırlığı, 0: yok)
 uniform sampler2D u_ExactWide;    // u_ExactRange'in 5x5 çıktı pikselindeki en yakını / en uzağı (ExactDepthRange.cqsh, mod 1 / 2)
 uniform sampler2D u_ExactShare;   // örneklerin en yakın yüzeye düşen payı (ExactDepthRange.cqsh)
 uniform mat4 u_InvViewProjNow;   // bu karenin titreşimsiz ters görüş-izdüşümü
@@ -128,12 +130,17 @@ vec3 RGBToYCoCg(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3
 vec3 YCoCgToRGB(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
 // Catmull-Rom (9 çift doğrusal dokunuşla 16 texel), halka önleme için sonuç 2x2 texel aralığına sınırlı
+// Catmull-Rom (5 bilineer okuma) geçmiş örneklemesi. 352: hareket ederken çoğu pikselin geçmişi ExactFill'de Lanczos-3 ile örneklenir
+// (u_ExactHist); bu yalnız onun kapsamadığı pikseller için (nesne hızı, kendi hareketiyle alınan geçmiş)
 vec3 SampleHistory(vec2 uv)
 {
     vec2 size = 1.0 / u_OutTexel;
     vec2 pos = uv * size;
     vec2 c = floor(pos - 0.5) + 0.5;
     vec2 f = pos - c;
+    // Kamera dururken geçmiş tam texel konumundadır: aynen kopyalanır
+    if (all(lessThan(abs(f - round(f)), vec2(1e-3))))
+        return max(texelFetch(u_History, clamp(ivec2(floor(pos - 0.5 + round(f))), ivec2(0), ivec2(size) - 1), 0).rgb, vec3(0.0));
     vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
     vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
     vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
@@ -283,8 +290,13 @@ void main()
         wz[(y + 1) * 3 + (x + 1)] = wd;
         if (exactActive)
         {
-            bool inN = exactSky ? wd > 1e8 : (wd < 1e8 && abs(wd - dN) < 0.03 * dN + 0.02);
-            bool inF = !exactSingle && !inN && (fSky ? wd > 1e8 : (wd < 1e8 && abs(wd - dF) < 0.03 * dF + 0.02));
+            // 352: örnek iki yüzeyin toleransına da giriyorsa (iki yüzeyli eşiği %2, tolerans %3: piramidin küplerinin arası) yakın olanına
+            // ayrılır. Eskiden önce yakın yüzeye bakıldığından aralığın örnekleri ön yüze sayılıyor, uzak grup boş kalıyor, kurulum o karede
+            // başarısız olup ileri geri giderken aralıklar yanıp sönüyordu
+            bool nearOk = exactSky ? wd > 1e8 : (wd < 1e8 && abs(wd - dN) < 0.03 * dN + 0.02);
+            bool farOk = !exactSingle && (fSky ? wd > 1e8 : (wd < 1e8 && abs(wd - dF) < 0.03 * dF + 0.02));
+            bool inN = nearOk && !(farOk && abs(wd - dF) < abs(wd - dN));
+            bool inF = farOk && !inN;
             if (inN)
             {
                 cN += c * w; wN += w; wNmax = max(wNmax, w);
@@ -415,6 +427,7 @@ void main()
     // 309: hareket eden nesnenin temas kenarı (zeminde sürüklenen küpün alt kenarı): 3x3'ün en yakın örneği önündeki durağan zemin, küp
     // ondan yalnız birkaç santim geride. Kenar küple birlikte kayar: kesin hızlı nesne en yakın durağan örnekten temas payı kadar
     // gerideyse (durağan bir nesnenin arkasından geçmiyorsa) kenarın geçmişi nesnenin hareketiyle alınır (yerel TAA ile aynı)
+    bool closestMoved = false;   // 352: 309 en yakın örneği değiştirdi (ExactFill'in geçmiş örneği bu yeniden izdüşümle alınmadı)
     if (u_HasVelocity == 1 && movDepth < 1.0 && closest < movDepth)
     {
         vec4 sv = texelFetch(u_Velocity, closestTex, 0);
@@ -424,6 +437,7 @@ void main()
         {
             closest = movDepth;
             closestTex = movTex;
+            closestMoved = true;
         }
     }
     // Yeniden izdüşüm: 3x3'ün en yakın derinliği (kenarda ön yüzün hareketi)
@@ -475,6 +489,7 @@ void main()
         enclosedGap = ((nr[0] || nr[5]) && (nr[1] || nr[4])) || ((nr[2] || nr[7]) && (nr[3] || nr[6]));
     }
     vec2 prevUV = v_UV - velocity;
+    bool ownMoved = false;
     if (u_HistoryValid == 0 || any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0))))
     {
         FragColor = vec4(current, 0.0);
@@ -554,6 +569,7 @@ void main()
             vec2 ownPrev = v_UV - (cNow - cPrevUV);
             if (all(greaterThanEqual(ownPrev, vec2(0.0))) && all(lessThanEqual(ownPrev, vec2(1.0))))
                 prevUV = ownPrev;
+                ownMoved = true;
         }
     }
     // Nesnenin ayrıldığı yer (324, TAA'daki 291 / 292 ile aynı): piksel şimdi durağan bir yüzeyde (nesne hızı yok) ve kendisi ya da 3x3
@@ -645,7 +661,11 @@ void main()
         historyDepthOk = exactValid;   // tam derinlik (önceki karenin iç çözünürlüklü derinliği yerine)
     bool parallaxEdge = parallaxPx >= 0.06 && !(exactTrack && exactValid);
     bool velAmbiguous = parallaxEdge || !historyDepthOk;
-    vec3 history = SampleHistory(prevUV);
+    // 352: ExactFill'in Lanczos-3 örneği, geçmişin yeri onunkiyle aynı hesaplandıysa (tam derinlikle izleme ya da en yakın derinliğin kamera
+    // hareketi); yoksa Catmull-Rom
+    vec4 exHist = u_HasExactHist == 1 ? texelFetch(u_ExactHist, outPix, 0) : vec4(0.0);
+    bool useExHist = exactTrack ? (exHist.a > 0.5 && exHist.a < 1.5) : (exHist.a > 1.5 && !objectVelocity && !closestMoved && !ownMoved);
+    vec3 history = useExHist ? max(exHist.rgb, vec3(0.0)) : SampleHistory(prevUV);
     // Geçmişin alfası durum: 64 x (2 x biriken örnek ağırlığı, 0..31) + 2 x titreme puanı (0..16) + geçmiş geçen karede kutunun dışındaydı
     vec2 outSize = 1.0 / u_OutTexel;
     float stateRaw = max(texelFetch(u_History, clamp(ivec2(prevUV * outSize), ivec2(0), ivec2(outSize) - 1), 0).a, 0.0);

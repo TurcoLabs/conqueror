@@ -7544,6 +7544,65 @@ namespace Conqueror::Editor
             if (limit >= 0.0f && hf > limit) { err = std::string("over the limit: ") + line; return false; }
             return true;
         });
+        // image_seq_gap_dip <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [blue] [min r]: iki screenshot_frames dizisinde (önek_N.png; aynı kamera
+        // yolu, örneğin SSAA ve sınanan kip) bölgedeki dikey ince koyu çizgilerin (başvuruda iki yanındaki ±2 pikselden 12 seviyeden çok koyu
+        // pikseller: piramidin küplerinin arası) koyuluğu; sınanan kipte çizgi ±1 piksel kayabilir. Bütün karelerin toplam koyuluk oranı
+        // bildirilir (352: ileri geri giderken aralıklar soluklaşıp yanıp sönüyordu). blue: çizginin iki yanı başvuruda mavi (piramidin küpleri)
+        Automation::RegisterCommand("image_seq_gap_dip", [](const Args& a, std::string& err) {
+            if (a.size() < 9) { err = "image_seq_gap_dip <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [min r]"; return false; }
+            const int first = std::atoi(a[3].c_str()), last = std::atoi(a[4].c_str());
+            const int x0 = std::atoi(a[5].c_str()), y0 = std::atoi(a[6].c_str()), x1 = std::atoi(a[7].c_str()), y1 = std::atoi(a[8].c_str());
+            float limit = -1.0f;
+            bool blue = false;
+            for (size_t k = 9; k < a.size(); ++k)
+            {
+                if (a[k] == "blue") blue = true;
+                else if (a[k] == "min" && k + 1 < a.size()) limit = (float)std::atof(a[++k].c_str());
+            }
+            double refSum = 0.0, testSum = 0.0;
+            long gaps = 0;
+            int frames = 0;
+            for (int f = first; f <= last; ++f)
+            {
+                int rw = 0, rh = 0, rn = 0, tw = 0, th = 0, tn = 0;
+                unsigned char* r = stbi_load((a[1] + "_" + std::to_string(f) + ".png").c_str(), &rw, &rh, &rn, 3);
+                unsigned char* t = stbi_load((a[2] + "_" + std::to_string(f) + ".png").c_str(), &tw, &th, &tn, 3);
+                if (r && t && rw == tw && rh == th)
+                {
+                    auto lum = [](const unsigned char* img, int w, int x, int y) {
+                        const unsigned char* p = img + ((size_t)y * w + x) * 3;
+                        return 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+                    };
+                    for (int y = std::max(y0, 0); y < std::min(y1, rh); ++y)
+                        for (int x = std::max(x0, 2); x < std::min(x1, rw - 2); ++x)
+                        {
+                            const double c = lum(r, rw, x, y), l = lum(r, rw, x - 2, y), rr = lum(r, rw, x + 2, y);
+                            if (l - c <= 12.0 || rr - c <= 12.0)
+                                continue;
+                            if (blue)
+                            {
+                                const unsigned char* pl = r + ((size_t)y * rw + x - 2) * 3;
+                                const unsigned char* pr = r + ((size_t)y * rw + x + 2) * 3;
+                                if (pl[2] < 120 || pl[0] >= 90 || pr[2] < 120 || pr[0] >= 90)
+                                    continue;
+                            }
+                            refSum += 0.5 * (l + rr) - c;
+                            const double tmin = std::min(lum(t, tw, x, y), std::min(lum(t, tw, x - 1, y), lum(t, tw, x + 1, y)));
+                            testSum += 0.5 * (lum(t, tw, x - 2, y) + lum(t, tw, x + 2, y)) - tmin;
+                            ++gaps;
+                        }
+                    ++frames;
+                }
+                if (r) stbi_image_free(r);
+                if (t) stbi_image_free(t);
+            }
+            if (frames == 0 || gaps == 0 || refSum <= 0.0) { err = "no frames or no gaps"; return false; }
+            char line[200];
+            std::snprintf(line, sizeof(line), "SEQ GAP DIP frames %d-%d: %.3f of the reference (%ld gap pixels in %d frames)", first, last, testSum / refSum, gaps, frames);
+            Automation::Report(line);
+            if (limit >= 0.0f && testSum / refSum < limit) { err = std::string("under the limit: ") + line; return false; }
+            return true;
+        });
         // image_seq_hf_ratio <prefix> <first> <last> x0 y0 x1 y1 ref <n> [min r]: screenshot_frames dizisinde (önek_N.png) her karenin bölgedeki
         // yüksek frekansının (parlaklığın ikinci farkı) n. kareninkine oranı; en küçüğü bildirilir (341: ani dönüşten sonra Viewport'un
         // bulanıklaşıp yarım saniyede netleşmesi)

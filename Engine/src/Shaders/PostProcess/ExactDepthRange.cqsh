@@ -78,10 +78,12 @@ void main()
             nearest = min(nearest, dist[s]);
             farthest = max(farthest, dist[s]);
         }
-    // En yakın yüzeyin payı (TAAU: iki yüzeyli pikselde yakın yüzeyin kapsaması)
+    // En yakın yüzeyin payı (TAAU: iki yüzeyli pikselde yakın yüzeyin kapsaması): örnek en yakına en uzaktan daha yakınsa. 352: eskiden en
+    // yakının %3 içindekiler sayılıyordu; iki yüzeyli eşiği %2 olduğundan uzaklığı %2-3 farklı iki yüzeyde (piramidin yan yana küplerinin
+    // arası) pay 1 çıkıyor, aralık hareket ederken hiç çizilmiyordu
     int nearCount = 0;
     for (int s = 0; s < n; ++s)
-        nearCount += abs(dist[s] - nearest) < 0.03 * nearest + 0.02 ? 1 : 0;
+        nearCount += abs(dist[s] - nearest) <= abs(dist[s] - farthest) ? 1 : 0;
     Range = vec2(nearest, farthest);
     Share = float(nearCount) / float(n);
 }

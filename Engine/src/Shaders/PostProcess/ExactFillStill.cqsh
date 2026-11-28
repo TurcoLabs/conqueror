@@ -1,0 +1,126 @@
+#language GLSL
+// 314 / 330: kamera dururken siluetin yakınındaki çıktı pikselinin bu karedeki örneği, TAAU'nun duran kamera birikimi için (TAAU.cqsh
+// u_HasExactStill). TAAU'nun dar süzgeci (exp(-3.2 d²)) kenar pikselinde komşu yüzeyin iç örneğini de topluyordu; 1.5 kat ölçekte iç örnekler
+// çıktı piksellerine her sütunda başka uzaklıkta düştüğünden bu sızıntı kenar boyunca iki pikselde bir değişip duvar üstünü basamaklı
+// gösteriyordu. Burada 3x3'ün örnekleri tam derinliğin yüzeylerine ayrılır: tek yüzeyli pikselde yalnız kendi yüzeyinin örnekleri, iki yüzeyli
+// pikselde yüzeylerin renkleri tam derinliğin kapsamasıyla (ExactDepthRange.cqsh'nin payı) karışır. Çıktı: rgb örnek, a örneğin birikim
+// ağırlığı (0: kullanılmaz, TAAU kendi süzgeciyle). Hareket ederken ExactFill.cqsh (ayrı gölgelendirici: dururken yazmaç ihtiyacı küçük kalsın)
+#type vertex
+#version 450 core
+layout(location = 0) in vec2 a_Position;
+layout(location = 1) in vec2 a_TexCoord;
+out vec2 v_UV;
+void main()
+{
+    v_UV = a_TexCoord;
+    gl_Position = vec4(a_Position, 0.0, 1.0);
+}
+
+#type fragment
+#version 450 core
+layout(location = 0) out vec4 FragColor;
+#include "Include/ExactFillCommon.glsl"
+
+// Çıktı pikseli p tam derinlikte tek yüzeyli ve o yüzey d uzaklığında (gökyüzü: sky)
+bool SingleOn(ivec2 p, float d, bool sky)
+{
+    vec2 rr = texelFetch(u_ExactRange, clamp(p, ivec2(0), textureSize(u_ExactRange, 0) - 1), 0).rg;
+    if (sky)
+        return rr.x > 1e29;
+    return rr.x < 1e29 && rr.y <= rr.x * 1.02 + 0.02 && abs(rr.x - d) < 0.03 * d + 0.02 + (rr.y - rr.x) * 3.0;
+}
+
+// İç örneğin yüzeyi tam derinlikte çözülmüş mü: örneğin düştüğü çıktı piksel tek yüzeyli ve o yüzeyde, ya da iki yüzeyli ve bir ötesindeki
+// piksel (bu pikselden uzağa) o yüzeyde tek yüzeyli. Çeyrek pikselden ince ayrıntı (uzaktaki küplerin arası) tam derinliğin 4x4 örneğine
+// her yerde düşmez: böyle örnek dışarıda bırakılınca aralık siliniyordu (far_gap_visibility); öyle yerde TAAU'nun kendi süzgeci kalır
+bool Resolved(ivec2 outPix, ivec2 t, float wd)
+{
+    ivec2 o = ivec2(floor((vec2(t) + 0.5) * u_InTexel / u_OutTexel));
+    if (o == outPix)
+        return false;
+    bool sky = wd > 1e29;
+    if (SingleOn(o, wd, sky))
+        return true;
+    return SingleOn(o + clamp(o - outPix, ivec2(-1), ivec2(1)), wd, sky);
+}
+
+// Siluetin yakınındaki pikselin örneği (yukarıda)
+vec4 StillSample(ivec2 outPix)
+{
+    vec2 wide = texelFetch(u_ExactWide, outPix, 0).rg;
+    // Yakında gökyüzüyle geometri ya da %5'ten büyük derinlik sıçraması yoksa TAAU'nun kendi süzgeci (yüzey içi, değme kenarı)
+    if (wide.x > 1e29 || !(wide.y > 1e29 || wide.y > wide.x * 1.05 + 0.05))
+        return vec4(0.0);
+    vec2 r = texelFetch(u_ExactRange, outPix, 0).rg;
+    float dN = r.x, dF = r.y;
+    bool nSky = dN > 1e29, fSky = dF > 1e29;
+    bool single = nSky || dF <= dN * 1.02 + 0.02;
+    // Tek yüzeyli pikselde yüzeyin eğimi (kendi 4x4 örneğinin derinlik aralığı): yatık zeminde komşu örnek kendi yüzeyinde de uzaktır
+    float slope = (single && !nSky) ? dF - dN : 0.0;
+    vec2 inSize = 1.0 / u_InTexel;
+    ivec2 inMax = ivec2(inSize) - 1;
+    vec2 inPos = (v_UV + u_JitterUV) * inSize - 0.5;
+    ivec2 base = ivec2(floor(inPos + 0.5));
+    vec3 cN = vec3(0.0), cF = vec3(0.0);
+    float wN = 0.0, wF = 0.0, wNmax = 0.0, wFmax = 0.0, wAll = 0.0;
+    for (int k = 0; k < 9; ++k)
+    {
+        ivec2 t = clamp(base + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), inMax);
+        float dep = texelFetch(u_Depth, t, 0).r;
+        float wd = dep >= 1.0 ? 1e30 : ViewW((vec2(t) + 0.5) * u_InTexel, dep);
+        // Tam derinliğin çevresindeki yüzeylerin dışında kalan örnek (kaydedilmeyen çizim: billboard, alfa kesmeli örnek): kullanılmaz
+        if (wd > 1e29 ? wide.y < 1e29 : (wd < wide.x * 0.97 - 0.02 || (wide.y < 1e29 && wd > wide.y * 1.03 + 0.02)))
+            return vec4(0.0);
+        vec2 d = (vec2(t) - inPos) * (u_InTexel / u_OutTexel);
+        float w = exp(-3.2 * dot(d, d));
+        wAll += w;
+        bool nearOk = nSky ? wd > 1e29 : (wd < 1e29 && abs(wd - dN) < 0.03 * dN + 0.02 + 3.0 * slope);
+        bool farOk = !single && (fSky ? wd > 1e29 : (wd < 1e29 && abs(wd - dF) < 0.03 * dF + 0.02));
+        bool inN = nearOk && !(farOk && abs(wd - dF) < abs(wd - dN));
+        bool inF = farOk && !inN;
+        // Tek yüzeyli pikselin dışarıda bıraktığı örnek çözülmüş bir yüzeyde olmalı (ince ayrıntı değil)
+        if (single && !inN && !Resolved(outPix, t, wd))
+            return vec4(0.0);
+        vec3 c = max(texelFetch(u_Current, t, 0).rgb, vec3(0.0));
+        if (inN)
+        {
+            cN += c * w; wN += w; wNmax = max(wNmax, w);
+        }
+        if (inF)
+        {
+            cF += c * w; wF += w; wFmax = max(wFmax, w);
+        }
+    }
+    if (wN <= 0.0)
+        return vec4(0.0);
+    if (single)
+        return wN >= wAll * 0.999 ? vec4(0.0) : vec4(cN / wN, wNmax);   // bütün örnekler kendi yüzeyinde: TAAU'nun süzgeciyle aynı
+    // İki yüzeyli piksel: iki yüzey de dört komşudan birinde tek başına görünmeli (geniş yüzeylerin kenarı; ince aralık ya da şerit değil)
+    bool resN = false, resF = false;
+    for (int k = 0; k < 4; ++k)
+    {
+        ivec2 q = outPix + (k < 2 ? ivec2(k * 2 - 1, 0) : ivec2(0, k * 2 - 5));
+        resN = resN || SingleOn(q, dN, nSky);
+        resF = resF || SingleOn(q, dF, fSky);
+    }
+    if (!resN || !resF)
+        return vec4(0.0);
+    vec3 CF;
+    if (wF > 0.0)
+        CF = cF / wF;
+    else
+    {
+        vec4 farHist;
+        vec4 f = FarSurfaceColor(r, farHist);
+        if (f.a < 0.5)
+            return vec4(0.0);
+        CF = f.rgb;
+    }
+    float fNear = texelFetch(u_ExactShare, outPix, 0).r;
+    return vec4(mix(CF, cN / wN, fNear), max(wNmax, wFmax));
+}
+
+void main()
+{
+    FragColor = StillSample(ivec2(gl_FragCoord.xy));
+}

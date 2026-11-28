@@ -303,6 +303,10 @@ namespace Conqueror
         float m_TAAULastMotionPeak = 0.0f;   // durmadan önceki hareketin en büyük kayması
         int m_TAAUStillFrames = 0;           // kamera kaç karedir duruyor
         RenderTarget m_TAAUExactFar;         // 334: iki yüzeyli pikselin uzak yüzeyinin rengi (ExactFill.cqsh)
+        RenderTarget m_TAAUFarHist[2];       // 352: iki yüzeyli piksellerin uzak yüzey renk geçmişi (ExactFill.cqsh)
+        int m_TAAUFarHistIndex = 0;
+        bool m_TAAUFarHistValid = false;
+        RenderTarget m_TAAUExactHist;        // 352: hareket ederken TAAU'nun geçmişinin Lanczos-3 örneği (ExactFill.cqsh)
         RenderTarget m_TAAUDisplay;          // 338: ışık dondurulan karede gösterilen TAAU çıktısı (geçmiş ışıktan önceki halinde kalır)
         bool m_TAAULightingChanged = false;  // TAAU bu karede ışık değişimini tüketti (RunStillHold owner 4)
         // Titreşim evre sayısı: yerel TAA 16, TAAU 8 x (çıktı / iç)² (en az 16, en çok 64)

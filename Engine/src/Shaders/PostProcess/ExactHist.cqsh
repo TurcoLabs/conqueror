@@ -1,0 +1,153 @@
+#language GLSL
+// 352: hareket ederken TAAU'nun geçmişinin Lanczos-3 örneği (TAAU.cqsh u_ExactHist). Geçmişin yeri TAAU'nunkiyle aynı hesaplanır: tek yüzeyli
+// pikselde yüzeyin tam derinlikle izlenen yeri (TAAU'nun exactTrack'i), iki yüzeyli pikselde 3x3 iç örneğin en yakın derinliğinin kamera
+// hareketi (TAAU'nun varsayılan yeniden izdüşümü). TAAU Catmull-Rom'la örnekliyordu; yarım piksel kaymada ince çizgiyi (piramidin küplerinin
+// arası, doku çizgisi) karede ~%12 zayıflatıyor, birikimde ileri geri giderken çizgileri yarıya indiriyordu (yerel TAA aynı nedenle Lanczos-3
+// kullanır). TAAU'nun içinde yazmaç ihtiyacını artırıp geçişi 0.4 ms pahalandırdığı için ayrı geçişte. Çıktı: rgb, a 1 / 2 (yukarıdaki iki
+// yol), 0 (ekran dışı)
+#type vertex
+#version 450 core
+layout(location = 0) in vec2 a_Position;
+layout(location = 1) in vec2 a_TexCoord;
+out vec2 v_UV;
+void main()
+{
+    v_UV = a_TexCoord;
+    gl_Position = vec4(a_Position, 0.0, 1.0);
+}
+
+#type fragment
+#version 450 core
+layout(location = 0) out vec4 FragColor;
+in vec2 v_UV;
+
+uniform sampler2D u_History;         // TAAU'nun önceki çıktısı (çıktı çözünürlüğünde)
+uniform sampler2D u_Depth;           // iç çözünürlükte derinlik (titreşimli)
+uniform sampler2D u_ExactRange;      // bu karenin tam derinliği: piksel başına en yakın / en uzak uzaklık (1e30 gökyüzü)
+uniform mat4 u_InvViewProj;          // titreşimli ters görüş-izdüşüm (iç derinlik)
+uniform mat4 u_InvViewProjNow;       // titreşimsiz ters görüş-izdüşüm
+uniform mat4 u_PrevViewProj;         // önceki karenin titreşimsiz görüş-izdüşümü
+uniform vec2 u_ProjZ;                // uzaklık = y / (z_ndc + x)
+uniform vec2 u_InTexel;
+uniform vec2 u_JitterUV;
+
+// 352: Lanczos-3 geçmiş örneklemesi (6x6 dokunuş; yerel TAA ile aynı). Hareket ederken geçmiş her karede piksel altı bir kaymayla yeniden
+// örneklenir; Catmull-Rom yarım piksel kaymada ince çizgiyi (piramidin küplerinin arası, doku çizgisi) karede ~%12 zayıflatıyordu, birikimde
+// bu çizgileri ileri geri giderken yarıya indiriyor (aralıklar soluk ve yanıp sönüyor), durunca yeniden birikip netleşiyordu. Lanczos-3 aynı
+// frekanslarda neredeyse kayıpsız; tam piksel konumunda (kamera dururken) geçmişi aynen kopyalar. Geçmiş görüntü uzayında (LDR)
+float Lanczos3(float x)
+{
+    x = abs(x);
+    if (x < 1e-4)
+        return 1.0;
+    if (x >= 3.0)
+        return 0.0;
+    float px = 3.14159265 * x;
+    return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
+}
+
+// Eksen başına 5 okuma: k = -2, -1, (0 ile 1 tek bilineer okuma: ikisinin ağırlığı da artı), 2, 3. w: ağırlıklar, p: texel konumları (merkez +0.5)
+void Lanczos3Axis(float base, float f, out float w0, out float w1, out float w2, out float w3, out float w4, out float p2)
+{
+    w0 = Lanczos3(-2.0 - f);
+    w1 = Lanczos3(-1.0 - f);
+    float a = Lanczos3(-f), b = Lanczos3(1.0 - f);
+    w2 = a + b;
+    w3 = Lanczos3(2.0 - f);
+    w4 = Lanczos3(3.0 - f);
+    p2 = base + 0.5 + b / max(w2, 1e-6);
+}
+
+vec3 SampleHistoryL3(vec2 uv)
+{
+    ivec2 hsz = textureSize(u_History, 0);
+    vec2 pos = uv * vec2(hsz) - 0.5;
+    vec2 base = floor(pos);
+    vec2 f = pos - base;
+    // Kamera dururken geçmiş tam texel konumundadır: aynen kopyalanır
+    if (all(lessThan(abs(f - round(f)), vec2(1e-3))))
+        return max(texelFetch(u_History, clamp(ivec2(round(pos)), ivec2(0), hsz - 1), 0).rgb, vec3(0.0));
+    float x0, x1, x2, x3, x4, px2, y0, y1, y2, y3, y4, py2;
+    Lanczos3Axis(base.x, f.x, x0, x1, x2, x3, x4, px2);
+    Lanczos3Axis(base.y, f.y, y0, y1, y2, y3, y4, py2);
+    vec2 texel = 1.0 / vec2(hsz);
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < 5; ++j)
+    {
+        float wy = j == 0 ? y0 : j == 1 ? y1 : j == 2 ? y2 : j == 3 ? y3 : y4;
+        float yc = j == 2 ? py2 : base.y + 0.5 + float(j < 2 ? j - 2 : j - 1);
+        vec3 row = max(textureLod(u_History, vec2(base.x - 1.5, yc) * texel, 0.0).rgb, vec3(0.0)) * x0
+                 + max(textureLod(u_History, vec2(base.x - 0.5, yc) * texel, 0.0).rgb, vec3(0.0)) * x1
+                 + max(textureLod(u_History, vec2(px2, yc) * texel, 0.0).rgb, vec3(0.0)) * x2
+                 + max(textureLod(u_History, vec2(base.x + 2.5, yc) * texel, 0.0).rgb, vec3(0.0)) * x3
+                 + max(textureLod(u_History, vec2(base.x + 3.5, yc) * texel, 0.0).rgb, vec3(0.0)) * x4;
+        sum += row * wy;
+    }
+    float wsum = (x0 + x1 + x2 + x3 + x4) * (y0 + y1 + y2 + y3 + y4);
+    // Halka önleme: sonuç 4x4 iç ayak izindeki geçmiş piksellerinin aralığında (iki texel arasına düşen ince çizginin tepe koyuluğu korunur,
+    // keskin kenardaki eksi lob taşması kırpılır)
+    vec3 lo = vec3(1e9), hi = vec3(-1e9);
+    ivec2 b = ivec2(base);
+    for (int j = -1; j <= 2; ++j)
+    for (int i = -1; i <= 2; ++i)
+    {
+        vec3 t = max(texelFetch(u_History, clamp(b + ivec2(i, j), ivec2(0), hsz - 1), 0).rgb, vec3(0.0));
+        lo = min(lo, t);
+        hi = max(hi, t);
+    }
+    return clamp(sum / max(wsum, 1e-4), lo, hi);
+}
+
+// TAAU'nun geçmişinin yeri: tek yüzeyli pikselde yüzeyin tam derinlikle izlenen yeri (TAAU'nun exactTrack'i), iki yüzeyli pikselde 3x3 iç
+// örneğin en yakın derinliğinin kamera hareketi (TAAU'nun varsayılan yeniden izdüşümü). a: 1 / 2, 0: ekran dışı
+vec4 HistoryForTAAU(vec2 r, bool mixed)
+{
+    if (!mixed)
+    {
+        bool sky = r.x > 1e29;
+        float zNdc = sky ? 0.999999 : u_ProjZ.y / r.x - u_ProjZ.x;
+        vec4 wp = u_InvViewProjNow * vec4(v_UV * 2.0 - 1.0, zNdc, 1.0);
+        wp /= wp.w;
+        vec4 pc = u_PrevViewProj * wp;
+        if (pc.w <= 0.0)
+            return vec4(0.0);
+        vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
+        if (any(lessThan(puv, vec2(0.0))) || any(greaterThan(puv, vec2(1.0))))
+            return vec4(0.0);
+        return vec4(SampleHistoryL3(puv), 1.0);
+    }
+    vec2 inSize = 1.0 / u_InTexel;
+    ivec2 inMax = ivec2(inSize) - 1;
+    vec2 inPos = (v_UV + u_JitterUV) * inSize - 0.5;
+    ivec2 base = ivec2(floor(inPos + 0.5));
+    float closest = 1.0;
+    ivec2 closestTex = clamp(base, ivec2(0), inMax);
+    for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x)
+    {
+        ivec2 t = clamp(base + ivec2(x, y), ivec2(0), inMax);
+        float dep = texelFetch(u_Depth, t, 0).r;
+        if (dep < closest)
+        {
+            closest = dep;
+            closestTex = t;
+        }
+    }
+    vec2 closestUV = (vec2(closestTex) + 0.5) * u_InTexel;
+    vec4 world = u_InvViewProj * vec4(closestUV * 2.0 - 1.0, closest * 2.0 - 1.0, 1.0);
+    world /= world.w;
+    vec4 prevClip = u_PrevViewProj * world;
+    if (prevClip.w <= 0.0)
+        return vec4(0.0);
+    vec2 prevUV = v_UV - ((closestUV - u_JitterUV) - (prevClip.xy / prevClip.w * 0.5 + 0.5));
+    if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0))))
+        return vec4(0.0);
+    return vec4(SampleHistoryL3(prevUV), 2.0);
+}
+
+void main()
+{
+    vec2 r = texelFetch(u_ExactRange, ivec2(gl_FragCoord.xy), 0).rg;
+    bool mixed = !(r.x > 1e29 || r.y <= r.x * 1.02 + 0.02);
+    FragColor = HistoryForTAAU(r, mixed);
+}

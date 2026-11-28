@@ -174,7 +174,9 @@ namespace Conqueror
         LoadShader("FSR2Hold", "Engine/src/Shaders/PostProcess/FSR2Hold.cqsh");
         LoadShader("FSR2FreezeMask", "Engine/src/Shaders/PostProcess/FSR2FreezeMask.cqsh");
         LoadShader("TransientLight", "Engine/src/Shaders/PostProcess/TransientLight.cqsh");
+        LoadShader("ExactHist", "Engine/src/Shaders/PostProcess/ExactHist.cqsh");
         LoadShader("ExactFill", "Engine/src/Shaders/PostProcess/ExactFill.cqsh");
+        LoadShader("ExactFillStill", "Engine/src/Shaders/PostProcess/ExactFillStill.cqsh");
         LoadShader("DepthOfField", "Engine/src/Shaders/PostProcess/DepthOfField.cqsh");
         LoadShader("MotionBlur", "Engine/src/Shaders/PostProcess/MotionBlur.cqsh");
         LoadShader("AutoExposure", "Engine/src/Shaders/PostProcess/AutoExposure.cqsh");
@@ -269,6 +271,9 @@ namespace Conqueror
         DestroyTarget(m_FSR2FreezeMask);
         DestroyTarget(m_TransientHDR);
         DestroyTarget(m_TAAUExactFar);
+        DestroyTarget(m_TAAUFarHist[0]);
+        DestroyTarget(m_TAAUFarHist[1]);
+        DestroyTarget(m_TAAUExactHist);
         DestroyTarget(m_LDRUnlit);
         DestroyTarget(m_FSR2Display);
         m_FSR2LightChangeFrames = 0;
@@ -2753,11 +2758,27 @@ namespace Conqueror
                                      && exactPrev->Width() == outW && exactPrev->Height() == outH;
             // 334: iki yüzeyli pikselin 3x3'e düşmeyen uzak yüzeyinin rengi ayrı geçişte (ExactFill.cqsh; TAAU'nun yazmaç ihtiyacı artmasın)
             bool exactFar = false;
-            auto exactFill = PostProcess::GetShader("ExactFill");
+            bool exactHist = false;
+            // Kamera dururken ayrı gölgelendirici (314 / 330: siluet yakınındaki pikselin örneği; hareketin uzak yüzey renk geçmişi yazılmaz)
+            auto exactFill = PostProcess::GetShader(m_CameraStill ? "ExactFillStill" : "ExactFill");
             if (m_TAAUExactValid[exactNow] && Valid(exactFill))
             {
                 CQ_PROFILE_GPU("Exact Fill");
                 EnsureTarget(m_TAAUExactFar, outW, outH, GL_RGBA16F);
+                // 352: uzak yüzeyin renk geçmişi (ExactFill'in ikinci çıktısı)
+                EnsureTarget(m_TAAUFarHist[0], outW, outH, GL_RGBA16F);
+                EnsureTarget(m_TAAUFarHist[1], outW, outH, GL_RGBA16F);
+                // Kamera dururken uzak yüzeylerin rengi değişmez: geçmiş yazılmaz, hareket başlayınca son yazılan kullanılır (durulan karenin tam
+                // derinliği son hareket karesininkiyle aynıdır)
+                const bool farWrite = !m_CameraStill;
+                const int farNext = farWrite ? (m_TAAUFarHistIndex ^ 1) : m_TAAUFarHistIndex;
+                const bool farPrevOk = m_TAAUFarHistValid && exactPrevOk;
+                if (farWrite)
+                {
+                    glNamedFramebufferTexture(m_TAAUExactFar.Framebuffer, GL_COLOR_ATTACHMENT1, m_TAAUFarHist[farNext].Texture, 0);
+                    const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+                    glNamedFramebufferDrawBuffers(m_TAAUExactFar.Framebuffer, 2, buffers);
+                }
                 glBindFramebuffer(GL_FRAMEBUFFER, m_TAAUExactFar.Framebuffer);
                 glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
                 exactFill->Bind();
@@ -2767,10 +2788,10 @@ namespace Conqueror
                 exactFill->SetInt("u_ExactRange", 3);
                 exactFill->SetInt("u_ExactPrevRange", 4);
                 exactFill->SetInt("u_HasExactPrev", exactPrevOk ? 1 : 0);
-                // 314 / 330: kamera dururken siluet yakınındaki piksellerin örneği (TAAU'nun duran kamera birikimi)
-                exactFill->SetInt("u_Still", m_CameraStill ? 1 : 0);
                 exactFill->SetInt("u_ExactWide", 5);
                 exactFill->SetInt("u_ExactShare", 6);
+                exactFill->SetInt("u_FarHistPrev", 7);
+                exactFill->SetInt("u_HasFarHistPrev", farPrevOk ? 1 : 0);
                 exactFill->SetMat4("u_InvViewProj", m_FinalInvViewProj);
                 exactFill->SetMat4("u_InvViewProjNow", glm::inverse(m_FinalViewProj));
                 exactFill->SetMat4("u_PrevViewProj", m_PrevViewProj);
@@ -2785,9 +2806,44 @@ namespace Conqueror
                 BindTexture(4, exactPrevOk ? exactPrev->RangeTexture() : 0);
                 BindTexture(5, m_TAAUExact[exactNow]->WideTexture());
                 BindTexture(6, m_TAAUExact[exactNow]->ShareTexture());
+                BindTexture(7, farPrevOk ? m_TAAUFarHist[m_TAAUFarHistIndex].Texture : 0);
                 PostProcess::DrawFullscreenQuad();
+                {
+                    const GLenum buffers[1] = { GL_COLOR_ATTACHMENT0 };
+                    glNamedFramebufferDrawBuffers(m_TAAUExactFar.Framebuffer, 1, buffers);
+                }
+                glNamedFramebufferTexture(m_TAAUExactFar.Framebuffer, GL_COLOR_ATTACHMENT1, 0, 0);
+                m_TAAUFarHistIndex = farNext;
+                m_TAAUFarHistValid = farWrite || m_TAAUFarHistValid;
                 Renderer::GetStats().PostProcessPasses++;
                 exactFar = true;
+            }
+            else
+                m_TAAUFarHistValid = false;
+            // 352: hareket ederken TAAU'nun geçmişinin Lanczos-3 örneği ayrı geçişte (ExactHist.cqsh; TAAU'nun yazmaç ihtiyacı artmasın)
+            auto exactHistShader = PostProcess::GetShader("ExactHist");
+            if (!m_CameraStill && exactPrevOk && Valid(exactHistShader))
+            {
+                CQ_PROFILE_GPU("Exact History");
+                EnsureTarget(m_TAAUExactHist, outW, outH, GL_RGBA16F);
+                glBindFramebuffer(GL_FRAMEBUFFER, m_TAAUExactHist.Framebuffer);
+                glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
+                exactHistShader->Bind();
+                exactHistShader->SetInt("u_History", 0);
+                exactHistShader->SetInt("u_Depth", 1);
+                exactHistShader->SetInt("u_ExactRange", 2);
+                exactHistShader->SetMat4("u_InvViewProj", m_FinalInvViewProj);
+                exactHistShader->SetMat4("u_InvViewProjNow", glm::inverse(m_FinalViewProj));
+                exactHistShader->SetMat4("u_PrevViewProj", m_PrevViewProj);
+                exactHistShader->SetFloat2("u_ProjZ", ExactDepth::ProjZ(m_FinalProjection));
+                exactHistShader->SetFloat2("u_InTexel", invSize);
+                exactHistShader->SetFloat2("u_JitterUV", m_JitterNDC * 0.5f);
+                BindTexture(0, m_TAAUHistory[m_TAAUIndex].Texture);
+                BindTexture(1, GetSceneDepthTexture());
+                BindTexture(2, m_TAAUExact[exactNow]->RangeTexture());
+                PostProcess::DrawFullscreenQuad();
+                Renderer::GetStats().PostProcessPasses++;
+                exactHist = true;
             }
             CQ_PROFILE_GPU("TAAU");
             glBindFramebuffer(GL_FRAMEBUFFER, m_TAAUHistory[ni].Framebuffer);
@@ -2822,6 +2878,8 @@ namespace Conqueror
             taau->SetInt("u_HasReactive", m_ReactiveUsed ? 1 : 0);
             taau->SetInt("u_HasExact", m_TAAUExactValid[exactNow] ? 1 : 0);
             taau->SetInt("u_HasExactStill", m_CameraStill && exactFar ? 1 : 0);
+            taau->SetInt("u_HasExactHist", exactHist ? 1 : 0);
+            taau->SetInt("u_ExactHist", 7);
             taau->SetInt("u_HasExactPrev", exactPrevOk ? 1 : 0);
             taau->SetInt("u_ExactRange", 11);
             taau->SetInt("u_ExactPrevRange", 12);
@@ -2833,6 +2891,7 @@ namespace Conqueror
             BindTexture(14, m_TAAUExactValid[exactNow] ? m_TAAUExact[exactNow]->ShareTexture() : 0);
             taau->SetInt("u_ExactFar", 15);
             BindTexture(15, exactFar ? m_TAAUExactFar.Texture : 0);
+            BindTexture(7, exactHist ? m_TAAUExactHist.Texture : 0);
             taau->SetMat4("u_InvViewProjNow", glm::inverse(m_FinalViewProj));
             taau->SetFloat2("u_ProjZ", ExactDepth::ProjZ(m_FinalProjection));
             BindTexture(5, m_ReactiveUsed ? m_Reactive.Texture : 0);
