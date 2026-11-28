@@ -2840,18 +2840,25 @@ namespace Conqueror
             if (auto* ob = m_Registry.try_get<NavMeshObstacleComponent>(e))
                 DebugDraw::Box(w * glm::translate(glm::mat4(1.0f), ob->Center) * glm::scale(glm::mat4(1.0f), glm::abs(ob->Size)), glm::vec4(0.95f, 0.35f, 0.3f, 1.0f), 0.0f, false);
         }
-        if (m_ShowNavMesh)
-            NavAgents::DrawDebug(m_NavMesh, camera.GetViewProjection());
         {
             CQ_PROFILE_SAMPLE("Render.DebugDraw", Rendering);
             // 291 / 331: zamansal kenar yumuşatmalı 3D görünümde çarpıştırıcı / ışık / gezinme gizmo'ları ve hata ayıklama çizgileri son
-            // görüntünün üstüne (Viewport, ızgara ile aynı yer): TAA'ya girince seçim kalkınca / nesne silinince yeşil hayalet bırakıyordu
+            // görüntünün üstüne (Viewport, ızgara ile aynı yer): TAA'ya girince seçim kalkınca / nesne silinince yeşil hayalet bırakıyordu.
+            // 356: gezinme ağı görünümü de (yarı saydam hücreler)
             const uint32_t dvW = viewportBounds ? (uint32_t)std::max(1.0f, viewportBounds[1].x - viewportBounds[0].x) : std::max(m_ViewportWidth, 1u);
             const uint32_t dvH = viewportBounds ? (uint32_t)std::max(1.0f, viewportBounds[1].y - viewportBounds[0].y) : std::max(m_ViewportHeight, 1u);
             if (!camera.Is2D() && !RenderCamera::FromEditorCamera(camera, dvW, dvH).Orthographic && PostProcessStack::WantsMotionData())
+            {
+                if (m_ShowNavMesh)
+                    NavAgents::DeferDebug(m_NavMesh, camera.GetViewProjection());
                 DebugDraw::Defer(camera.GetViewProjection());
+            }
             else
+            {
+                if (m_ShowNavMesh)
+                    NavAgents::DrawDebug(m_NavMesh, camera.GetViewProjection());
                 DebugDraw::Render(camera.GetViewProjection());
+            }
         }
         {
             CQ_PROFILE_SAMPLE("Render.2DText", Rendering);

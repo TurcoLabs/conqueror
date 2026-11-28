@@ -12,6 +12,7 @@
 #include "Core/Debug/DebugDraw.h"
 #include <glad/glad.h>
 #include "Renderer/Utilities/Renderer3D/Renderer3D.h"
+#include "AISystem/Navigation/NavAgents.h"
 #include "Core/Audio/AudioEngine.h"
 #include "Core/Time/TimeManager.h"
 #include "Core/Tiering/QualitySettings.h"
@@ -397,7 +398,7 @@ namespace Conqueror::Editor
 
         // 4a. Ertelenen editör çizgileri (291 / 331): çarpıştırıcı / ışık / gezinme gizmo'ları ve hata ayıklama çizgileri kenar yumuşatma ve
         // ton eşlemeden sonra (Unity gizmo'ları gibi); sahne derinliği bu tampona kopyalanır, nesnelerin arkasındaki çizgi gizlenir
-        if (m_Context && DebugDraw::HasDeferred())
+        if (m_Context && (DebugDraw::HasDeferred() || NavAgents::HasDeferredDebug()))
         {
             const auto& spec = m_Framebuffer->GetSpecification();
             const uint32_t w = std::min(width, spec.Width), h = std::min(height, spec.Height);
@@ -417,6 +418,7 @@ namespace Conqueror::Editor
             glDepthFunc(GL_LEQUAL);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            NavAgents::RenderDeferredDebug();
             DebugDraw::RenderDeferred();
             glDepthFunc((GLenum)depthFunc);
             glBlendFuncSeparate((GLenum)blendSrc, (GLenum)blendDst, (GLenum)blendSrcA, (GLenum)blendDstA);

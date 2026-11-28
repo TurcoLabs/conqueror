@@ -165,8 +165,9 @@ namespace Conqueror::Editor
                     // sönüyordu (Visible Collision Shapes kapatıldıktan 25 kare sonra küpün kenarı hâlâ 12 seviye açık)
                     m_Context->DrawRuntimeDebug();
                     DebugDraw::Defer(vp);
+                    // 356: gezinme görünümü de son işlemeden sonra (aşağıda)
                     if (Scene::RuntimeDebug().Navigation)
-                        NavAgents::DrawDebug(m_Context->GetNavMesh(), vp);
+                        NavAgents::DeferDebug(m_Context->GetNavMesh(), vp);
                 }
             }
 
@@ -195,7 +196,7 @@ namespace Conqueror::Editor
             // kopyalanır, nesnelerin arkasındaki çizgi gizlenir
             if (DebugDraw::HasDeferred() && !DebugDraw::HasContent())
                 DebugDraw::DropDeferred();
-            if (DebugDraw::HasDeferred())
+            if (DebugDraw::HasDeferred() || NavAgents::HasDeferredDebug())
             {
                 const auto& fbSpec = m_Framebuffer->GetSpecification();
                 m_PostStack.CopySceneDepthTo(m_Framebuffer->GetRendererID(), std::min(width, fbSpec.Width), std::min(height, fbSpec.Height));
@@ -215,6 +216,7 @@ namespace Conqueror::Editor
                 glDepthFunc(GL_LEQUAL);
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                NavAgents::RenderDeferredDebug();
                 DebugDraw::RenderDeferred(renderOnly);
                 glDepthFunc((GLenum)depthFunc);
                 glBlendFuncSeparate((GLenum)blendSrc, (GLenum)blendDst, (GLenum)blendSrcA, (GLenum)blendDstA);

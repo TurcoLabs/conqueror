@@ -1,0 +1,22 @@
+# template: fps
+# 356: Game görünümünde Debug > Navigation (gezinme ağı, yarı saydam hücreler) sahneyle birlikte zamansal kenar yumuşatmaya giriyordu:
+# açılınca birkaç karede beliriyor, kapatılınca geçmişte kalıp sönüyordu. Artık hata ayıklama çizgileri gibi son işlemeden sonra çizilir.
+# Ölçü: kapattıktan 3 kare sonra görüntü açmadan öncekiyle aynı olmalı: 8 seviyeden çok farklı piksel eskiden %3.9, şimdi %0.04 (sınır %0.5)
+timeout 400
+wait 60
+focus Game
+cvar r.AntiAliasing 3
+cvar r.Upscaler 0
+play
+wait 200
+screenshot {work}/nav356_before.png
+cvar debug.Navigation 1
+wait 40
+screenshot {work}/nav356_on.png
+image_diff {work}/nav356_before.png {work}/nav356_on.png 0.25 0.2 0.75 0.75 min% 1 diff 8
+cvar debug.Navigation 0
+wait 3
+screenshot {work}/nav356_off.png
+image_diff {work}/nav356_before.png {work}/nav356_off.png 0.25 0.2 0.75 0.75 max% 0.5 diff 8
+stop
+quit

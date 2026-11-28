@@ -6038,6 +6038,12 @@ namespace Conqueror::Editor
             err = "unknown comp command";
             return false;
         });
+        // navmesh_bake: düzenlenen sahnenin gezinme ağı pişirilir (Navigation penceresindeki Bake NavMesh düğmesi gibi)
+        Automation::RegisterCommand("navmesh_bake", [this](const Args&, std::string& err) {
+            if (!m_EditorScene) { err = "no editor scene"; return false; }
+            NavAgents::Bake(*m_EditorScene);
+            return true;
+        });
         Automation::RegisterCommand("entity", [this, findByName](const Args& a, std::string& err) {
             // entity create <name> [x y z] | parent <child> <parent> | scale <name> x y z | rotate <name> x y z | move <name> x y z | tag <name> <tag>
             if (a.size() < 3 || !m_ActiveScene) { err = "entity create|parent|scale|rotate|move ..."; return false; }
@@ -7860,12 +7866,13 @@ namespace Conqueror::Editor
         // n seviyeden çok farklı piksel oranı. Play'in ilk gösterilen karesi sonrakilerle aynı mı (345: pencerenin gösterdiği, Game
         // görünümünün çerçeve tamponu değil; oyunun ilk karesi sekme öne gelmeden çizilir)
         Automation::RegisterCommand("image_diff", [](const Args& a, std::string& err) {
-            if (a.size() < 7) { err = "image_diff <a.png> <b.png> u0 v0 u1 v1 [max% p] [diff n]"; return false; }
-            float limit = -1.0f;
+            if (a.size() < 7) { err = "image_diff <a.png> <b.png> u0 v0 u1 v1 [max% p] [min% p] [diff n]"; return false; }
+            float limit = -1.0f, minLimit = -1.0f;   // min%: en az bu kadar farklı olmalı (bir şeyin gerçekten değiştiği)
             int diffLimit = 8;
             for (size_t k = 7; k + 1 < a.size(); k += 2)
             {
                 if (a[k] == "max%") limit = (float)std::atof(a[k + 1].c_str());
+                else if (a[k] == "min%") minLimit = (float)std::atof(a[k + 1].c_str());
                 else if (a[k] == "diff") diffLimit = std::max(1, std::atoi(a[k + 1].c_str()));
             }
             int wa = 0, ha = 0, wb = 0, hb = 0, n = 0;
@@ -7898,6 +7905,7 @@ namespace Conqueror::Editor
             std::snprintf(line, sizeof(line), "IMAGE DIFF %.3f%% of %lld pixels differ by more than %d levels", pct, total, diffLimit);
             Automation::Report(line);
             if (limit >= 0.0f && pct > limit) { err = std::string("difference over the limit: ") + line; return false; }
+            if (minLimit >= 0.0f && pct < minLimit) { err = std::string("difference under the minimum: ") + line; return false; }
             return true;
         });
         // game_velocity_marks <kare> [max% p]: sonraki N karede Game görünümünün hareket vektörü dokusunda "nesnenin eski yeri" işaretli

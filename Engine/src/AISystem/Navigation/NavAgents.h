@@ -31,6 +31,12 @@ namespace Conqueror
         CQ_API void Stop(Scene& scene, uint32_t agent, bool stopped);
         // Editör: pişmiş ağı (hücreleri) yarı saydam çiz
         CQ_API void DrawDebug(const NavMesh& nav, const glm::mat4& viewProjection);
+        // Zamansal kenar yumuşatmalı görünümde son işlemeden sonra çizilmek üzere ertelenir (DebugDraw::Defer gibi): sahneyle TAA'ya girince
+        // gezinme görünümü kapatılınca geçmişte kalıp hayalet bırakıyordu. Çağıran sahne derinliğini çıkış tamponuna kopyalayıp
+        // RenderDeferredDebug'u çağırır
+        CQ_API void DeferDebug(const NavMesh& nav, const glm::mat4& viewProjection);
+        CQ_API bool HasDeferredDebug();
+        CQ_API void RenderDeferredDebug();
         CQ_API void Shutdown();
     }
 }

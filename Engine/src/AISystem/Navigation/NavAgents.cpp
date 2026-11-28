@@ -40,6 +40,8 @@ namespace Conqueror
             const NavMesh* Source = nullptr;
         };
         DebugState* s_Debug = nullptr;
+        const NavMesh* s_DeferredNav = nullptr;
+        glm::mat4 s_DeferredNavViewProj{ 1.0f };
 
         float WrapAngle(float a)
         {
@@ -464,8 +466,28 @@ namespace Conqueror
             if (cull) glEnable(GL_CULL_FACE);
         }
 
+        void DeferDebug(const NavMesh& nav, const glm::mat4& viewProjection)
+        {
+            s_DeferredNav = &nav;
+            s_DeferredNavViewProj = viewProjection;
+        }
+
+        bool HasDeferredDebug()
+        {
+            return s_DeferredNav != nullptr && s_DeferredNav->IsBaked();
+        }
+
+        void RenderDeferredDebug()
+        {
+            const NavMesh* nav = s_DeferredNav;
+            s_DeferredNav = nullptr;
+            if (nav)
+                DrawDebug(*nav, s_DeferredNavViewProj);
+        }
+
         void Shutdown()
         {
+            s_DeferredNav = nullptr;
             if (s_Debug)
             {
                 if (s_Debug->Vao) glDeleteVertexArrays(1, &s_Debug->Vao);
