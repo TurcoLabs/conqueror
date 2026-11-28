@@ -5,7 +5,7 @@
 # önce yakın yüzeye ayırıyordu, aralığın örneği ön yüze sayılıp uzak yüzey grubu boş kalıyor, kurulum başarısız oluyordu; (3) aralığın içi
 # titreşimin bazı karelerinde hiç örneklenmiyordu (uzak yüzey renk geçmişi); (4) TAAU'nun Catmull-Rom geçmiş örneklemesi ince çizgiyi
 # karede ~%12 zayıflatıyordu (Lanczos-3, yerel TAA gibi). Ölçü: SSAA'da aralık olan piksellerde koyuluğun SSAA'ya oranı, ileri geri
-# hareket boyunca (önceki yapı 0.587, şimdi 0.742)
+# hareket boyunca (önceki yapı 0.587, ilk adım 0.742; ikinci adımda geri giderken doğrulanan geçmiş kırpılmıyor: 0.772)
 timeout 600
 wait_until 3000 layout_settled
 wait 10
@@ -29,5 +29,5 @@ camera_fly 0 0 25 45
 wait 55
 camera_fly 0 0 -25 45
 wait 60
-image_seq_gap_dip {work}/dolly352_ssaa {work}/dolly352_nis 2 99 780 340 990 725 blue min 0.68
+image_seq_gap_dip {work}/dolly352_ssaa {work}/dolly352_nis 2 99 780 340 990 725 blue min 0.755
 quit
