@@ -88,7 +88,10 @@ namespace Conqueror
         // kopyası) çizer ve temizler
         static void Defer(const glm::mat4& viewProjection);
         static bool HasDeferred();
-        static void RenderDeferred();
+        // keep: ertelenen çizgiler çizildikten sonra silinmez (Game görünümünün yeniden çizimi: sonraki gerçek karede yine gerekir)
+        static void RenderDeferred(bool keep = false);
+        // Çizilecek çizgi / dolu şekil / yazı var mı (yoksa erteleme için sahne derinliği kopyalanmaz)
+        static bool HasContent();
         static void DropDeferred();   // ertelenip çizilmeyen (görünüm bu karede son görüntüyü çizmedi) çizimler atılır
         static void Clear(); // Clears all current items instantly
         static void ClearTimed();

@@ -159,11 +159,12 @@ namespace Conqueror::Editor
                     DebugDraw::SetCameraPosition(glm::vec3(tc.WorldTransform[3]));
                     if (!renderOnly)
                         DebugDraw::Update(ts);
-                    // Debug menüsü (Godot): oyunda çarpıştırıcılar, gezinme ağı ve ajan yolları
+                    // Debug menüsü (Godot): oyunda çarpıştırıcılar, gezinme ağı ve ajan yolları. 356: çizgiler son işlemeden sonra çizilir
+                    // (aşağıda; Viewport'taki gibi, Unreal'in hata ayıklama ilkelleri / Unity Gizmos gibi). Sahneyle birlikte zamansal kenar
+                    // yumuşatmaya giriyorlardı: açılınca 15 karede beliriyor, kapatılınca geçmişte kalıp gökyüzüne bakan kenarda saniyelerce
+                    // sönüyordu (Visible Collision Shapes kapatıldıktan 25 kare sonra küpün kenarı hâlâ 12 seviye açık)
                     m_Context->DrawRuntimeDebug();
-                    DebugDraw::Render(vp);
-                    if (!renderOnly)
-                        DebugDraw::Clear();
+                    DebugDraw::Defer(vp);
                     if (Scene::RuntimeDebug().Navigation)
                         NavAgents::DrawDebug(m_Context->GetNavMesh(), vp);
                 }
@@ -190,6 +191,36 @@ namespace Conqueror::Editor
             const bool skyVisible = m_Context && m_Context->GetRenderSettings().Environment.Sky != SkyMode::SolidColor
                                  && m_Context->ResolveCameraBackground(m_Context->GetPrimaryCameraEntity()).DrawSky;
             m_PostStack.Render(post, postCamera, TimeManager::GetTime(), !m_Context || m_Context->HasRenderable3D() || skyVisible);
+            // 356: ertelenen hata ayıklama çizgileri (çarpıştırıcılar, Debug.DrawLine) son görüntünün üstüne; sahne derinliği bu tampona
+            // kopyalanır, nesnelerin arkasındaki çizgi gizlenir
+            if (DebugDraw::HasDeferred() && !DebugDraw::HasContent())
+                DebugDraw::DropDeferred();
+            if (DebugDraw::HasDeferred())
+            {
+                const auto& fbSpec = m_Framebuffer->GetSpecification();
+                m_PostStack.CopySceneDepthTo(m_Framebuffer->GetRendererID(), std::min(width, fbSpec.Width), std::min(height, fbSpec.Height));
+                m_Framebuffer->Bind();
+                if (pixelView.Active)
+                    RenderCommand::SetViewport(pixelView.Output.x, pixelView.Output.y, pixelView.Output.z, pixelView.Output.w);
+                else
+                    RenderCommand::SetViewport(0, 0, width, height);
+                const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND);
+                GLint depthFunc = GL_LESS, blendSrc = GL_ONE, blendDst = GL_ZERO, blendSrcA = GL_ONE, blendDstA = GL_ZERO;
+                glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+                glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrc);
+                glGetIntegerv(GL_BLEND_DST_RGB, &blendDst);
+                glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcA);
+                glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstA);
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(GL_LEQUAL);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                DebugDraw::RenderDeferred(renderOnly);
+                glDepthFunc((GLenum)depthFunc);
+                glBlendFuncSeparate((GLenum)blendSrc, (GLenum)blendDst, (GLenum)blendSrcA, (GLenum)blendDstA);
+                if (depthTest) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+                if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+            }
             RenderCommand::SetViewport(0, 0, width, height);
 
             // UI (ekran üstü canvas'lar): post-process sonrası, oyun çözünürlüğünde

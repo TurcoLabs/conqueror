@@ -6049,6 +6049,17 @@ namespace Conqueror::Editor
             }
             Entity e = findByName(a[2]);
             if (!e) { err = "no entity " + a[2]; return false; }
+            // entity report <name>: konumu, dönüşü (derece) ve fizik gövdesi bildirilir (356: oynarken duran sandığın kıpırdaması)
+            if (a[1] == "report")
+            {
+                const auto& tc = e.GetComponent<TransformComponent>();
+                const glm::vec3 r = glm::degrees(tc.Rotation);
+                char line[256];
+                std::snprintf(line, sizeof(line), "ENTITY %s pos %.5f %.5f %.5f rot %.4f %.4f %.4f rb %d", a[2].c_str(), tc.Position.x, tc.Position.y, tc.Position.z,
+                              r.x, r.y, r.z, e.HasComponent<RigidbodyComponent>() ? 1 : 0);
+                Automation::Report(line);
+                return true;
+            }
             if (a[1] == "tag" && a.size() > 3)
             {
                 e.GetComponent<TagComponent>().GameTag = a[3];

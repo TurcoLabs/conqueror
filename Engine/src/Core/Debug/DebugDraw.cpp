@@ -514,7 +514,7 @@ namespace Conqueror
         Clear();
     }
 
-    void DebugDraw::RenderDeferred()
+    void DebugDraw::RenderDeferred(bool keep)
     {
         if (!s_Deferred)
             return;
@@ -530,7 +530,16 @@ namespace Conqueror
             s_Data->LineShader->Bind();
             s_Data->LineShader->SetFloat("u_DepthBias", 0.0f);
         }
-        Clear();
+        if (!keep)
+            Clear();
+    }
+
+    bool DebugDraw::HasContent()
+    {
+        if (!s_Data || !DebugSettings::Get().Enabled)
+            return false;
+        return !s_Data->LineVertices.empty() || !s_Data->LineVerticesNoDepth.empty() || DebugSolidDraw::GetTriangleCount() > 0
+            || DebugTextDraw::GetEntryCount() > 0;
     }
 
     void DebugDraw::Clear()
