@@ -1200,6 +1200,17 @@ namespace Conqueror
         return drew;
     }
 
+    bool Renderer3D::HasVanishedObjects(const void* view)
+    {
+        auto it = s_Motion.find(view);
+        if (it == s_Motion.end())
+            return false;
+        for (const auto& [key, f] : it->second.PrevFoot)
+            if (!it->second.Cur.count(key))
+                return true;
+        return false;
+    }
+
     bool Renderer3D::RenderVelocity(const void* view, const glm::mat4& jitteredViewProj, const glm::mat4& viewProj, const glm::mat4& prevViewProj)
     {
         auto it = s_Motion.find(view);

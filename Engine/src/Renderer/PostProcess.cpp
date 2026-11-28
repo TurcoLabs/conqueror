@@ -970,6 +970,22 @@ namespace Conqueror
         // Titreşimsiz zamansal yöntem (yalnız kararlılık katmanı) ısıtılmaz: aynı örnek tekrar birikir, yanıp sönme yok
         if (!restarted || !m_JitterActive || m_HoldTemporalHistory)
             return stale;
+        return std::max(WarmupPhases(), stale);
+    }
+
+    uint32_t PostProcessStack::TakeDisocclusionWarmup(bool objectsVanished)
+    {
+        // En çok 30 gösterilen karede bir: düzenlerken her karede kaybolan bir nesne (betiksiz görünürlük animasyonu) görünümü her karede
+        // döngü kadar yeniden çizdirmesin
+        ++m_DisocclusionCalls;
+        if (!objectsVanished || !m_CameraStill || !m_JitterActive || m_HoldTemporalHistory || m_DisocclusionCalls - m_LastDisocclusionWarmup < 30u)
+            return 0u;
+        m_LastDisocclusionWarmup = m_DisocclusionCalls;
+        return WarmupPhases();
+    }
+
+    uint32_t PostProcessStack::WarmupPhases() const
+    {
         uint32_t phases;
         if (m_TAAVariant == 1 || m_TAAVariant == 3)
             phases = 2u;   // TSAA, SMAA T2x: iki konum
@@ -980,7 +996,7 @@ namespace Conqueror
         else
             phases = JitterPhaseCount();
         // Bu kare ilk örnek; döngünün kalanı (en çok 31: %50 altı iç çözünürlükte süre sınırı, kalan örnekler normal birikir)
-        return std::max(std::min(phases, 32u) - 1u, stale);
+        return std::min(phases, 32u) - 1u;
     }
 
     void PostProcessStack::SetHoldTemporalHistory(bool hold)

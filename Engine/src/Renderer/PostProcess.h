@@ -91,6 +91,13 @@ namespace Conqueror
         // döngüsünün kalanı (yerel TAA 15, %67 TAAU / FSR 2 17); gerekmezse 0. cameraCut: sebep kamera kesmesi (oyun sırasında
         // ışınlanma: oyunda takılma olmasın diye çağıran atlayabilir). Bayrak okununca temizlenir
         uint32_t TakeTemporalWarmup(bool* cameraCut = nullptr);
+        // 291: düzenleyicide kamera dururken bir nesne silinip / gizlenip arkası açıldıysa (objectsVanished, Renderer3D::HasVanishedObjects) aynı
+        // karede çizilecek titreşim döngüsünün kalanı: açılan alan ilk karede tek titreşimli düşük çözünürlüklü örnekten oluşuyor, sekiz karede
+        // oturuyordu (silinen küpün arkasında duvarın üst kenarı ve karo çizgileri birkaç kare merdivenli / bulanık). Yalnız kamera dururken ve
+        // titreşimli zamansal yöntemde; oyunda çağrılmaz (mermi izi gibi sürekli beliren / kaybolan nesneler takılmaya yol açardı)
+        uint32_t TakeDisocclusionWarmup(bool objectsVanished);
+        uint32_t WarmupPhases() const;   // etkin zamansal yöntemin titreşim döngüsünün bu kare dışındaki evre sayısı
+        uint32_t m_DisocclusionCalls = 0, m_LastDisocclusionWarmup = 0xFFFF0000u;
 
         // Renderer3D: şu an bu görünümün sahne hedefine çiziliyorsa Temporal AA alt piksel titreşimi (NDC)
         static bool GetCurrentJitter(glm::vec2& outNDC);

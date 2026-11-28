@@ -184,7 +184,10 @@ namespace Conqueror::Editor
     void ViewportPanel::RenderViewWarm(Timestep ts, bool updateScene)
     {
         RenderView(ts, updateScene);
-        const uint32_t warmup = m_PostStack.TakeTemporalWarmup();
+        uint32_t warmup = m_PostStack.TakeTemporalWarmup();
+        // 291: düzenlerken silinen / gizlenen nesnenin arkası aynı karede birikir (PostProcessStack::TakeDisocclusionWarmup)
+        if (m_Context && !m_Context->IsRuntimeScene() && EditorState::Get().IsEditing())
+            warmup = std::max(warmup, m_PostStack.TakeDisocclusionWarmup(Renderer3D::HasVanishedObjects(&m_PostStack)));
         for (uint32_t i = 0; i < warmup; ++i)
             RenderView(Timestep(0.0f), false);
     }

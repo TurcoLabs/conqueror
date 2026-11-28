@@ -1,0 +1,23 @@
+# template: fps
+# 291: Viewport'ta TAA + NIS, duvarın önündeki küp silinince açılan alan (duvarın üst kenarı, karo çizgileri) ilk karede tek titreşimli düşük
+# çözünürlüklü örnekten oluşuyor, sekiz karede oturuyordu (oturmuş kareden 8 seviyeden çok farklı piksel: ilk kare ~1970, ikinci ~920,
+# üçüncü ~430). Düzenlerken kamera dururken bir nesne silinince / gizlenince aynı karede titreşim döngüsünün kalanı çizilir (ilk görünümün
+# ısınması gibi): ilk kare ~240, ikinci 7. Ölçü: silmeden sonraki ikinci karenin oturmuş kareden farkı (eski %0.15, yeni %0.001)
+timeout 400
+wait_until 3000 layout_settled
+wait 10
+cvar r.TemporalStability 1
+camera 14 18 180 0 4 -25
+cvar r.AntiAliasing 3
+cvar r.Upscaler 3
+focus Viewport
+view_option grid off
+create_primitive Cube GhostCube -3 4.5 -30.5
+select GhostCube
+wait 61
+screenshot_frames {work}/reveal291 24
+wait 3
+key delete
+wait 26
+image_diff {work}/reveal291_6.png {work}/reveal291_23.png 0.211 0.177 0.748 0.746 max% 0.05 diff 8
+quit

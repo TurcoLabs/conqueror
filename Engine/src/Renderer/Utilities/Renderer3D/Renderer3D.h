@@ -254,6 +254,8 @@ namespace Conqueror
         // Temporal AA nesne hareket vektörleri: bu görünümde bu karede hareket eden opak meshleri / animasyonlu modelleri
         // bağlı çerçeve tamponuna (renk: RGBA16F hız, derinlik: sahne derinliği; derinlik yazılmaz) çizer. Çizim yoksa false
         static bool RenderVelocity(const void* view, const glm::mat4& jitteredViewProj, const glm::mat4& viewProj, const glm::mat4& prevViewProj);
+        // 291: bu görünümün son çiziminde önceki karede çizilip bu karede çizilmeyen (silinen / gizlenen) opak nesne var mı
+        static bool HasVanishedObjects(const void* view);
         static bool HasVelocityDraws(const void* view);
         // Çok örnekli sahnede hareket eden saydam meshler TAA tepki maskesine geç çizilir (bağlı çerçeve tamponu: maske + çözülmüş
         // sahne derinliği). Çizim yoksa false
