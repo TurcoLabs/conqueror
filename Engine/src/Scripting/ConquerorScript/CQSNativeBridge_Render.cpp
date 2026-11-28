@@ -348,6 +348,22 @@ namespace Conqueror::CQS
                 case Kind::Bool: *(bool*)p = value == "true" || value == "1"; return true;
                 case Kind::Int: *(int*)p = std::stoi(value); return true;
                 case Kind::Float: *(float*)p = std::stof(value); return true;
+                case Kind::Enum:
+                {
+                    // Adla (büyük / küçük harf fark etmez; betiklerdeki RenderSettingSet gibi) ya da sırayla
+                    const std::string want = Lower(value);
+                    for (size_t i = 0; i < d->Options.size(); ++i)
+                        if (Lower(d->Options[i]) == want)
+                        {
+                            *(int*)p = (int)i;
+                            return true;
+                        }
+                    const int i = std::stoi(value);
+                    if (i < 0 || i >= (int)d->Options.size())
+                        return false;
+                    *(int*)p = i;
+                    return true;
+                }
                 default: return false;
             }
         }
