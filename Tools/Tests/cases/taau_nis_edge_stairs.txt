@@ -10,6 +10,10 @@
 # 355: kenarların ölçüsü ızgara kapalıyken alınır (TAAU'nun kenarı; ızgara çizgileri duvarın üst kenarını keserek düz çizgiden sapmayı
 # büyütüyordu). Izgaranın nesnenin kenarında örtülmesi ayrıca SSAA'ya karşı denetlenir: duvar üstünde ızgara çizgilerinin ve kırmızı
 # eksenin bittiği pikseller, 16 seviyeden çok sapan: eski (birikimli örtme) 8, tam derinlikle 0
+# Üçüncü adım: dar birikim süzgeci kenar pikselinde komşu yüzeyin iç örneğini de topluyordu; 1.5 kat ölçekte iç örnekler çıktı
+# piksellerine her sütunda başka uzaklıkta düştüğünden sızıntı kenar boyunca iki pikselde bir değişiyordu. Kamera dururken de kenar pikseli
+# tam derinliğin (çıktı pikseli başına 4x4 titreşimsiz örnek) kapsamasıyla yüzey gruplarından birikir: duvar üstü 0.123 -> 0.029 (SSAA
+# 0.093, yerel TAA 0.130), rampa 0.117 -> 0.116 (SSAA 0.115), ayrıntı aynı (1.849)
 wait_until 3000 layout_settled
 wait 10
 focus Viewport
@@ -28,6 +32,6 @@ image_diff {work}/edge_stairs_ssaa.png {work}/edge_stairs_nis.png 0.2625 0.4353 
 view_option grid off
 wait 150
 viewport_region 0.5513 0.874 0.6286 0.966 lum edgeres <0.13
-viewport_region 0.0967 0.462 0.870 0.546 lum edgeres <0.135
+viewport_region 0.0967 0.462 0.870 0.546 lum edgeres <0.06
 viewport_region 0.29 0.563 0.967 0.748 lum detail >1.8
 quit

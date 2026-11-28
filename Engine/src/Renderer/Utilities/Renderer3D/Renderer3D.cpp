@@ -1062,6 +1062,47 @@ namespace Conqueror
         return drew;
     }
 
+    uint64_t Renderer3D::GetGeometryDepthSignature(const void* view)
+    {
+        auto it = s_Geometry.find(view);
+        if (it == s_Geometry.end() || it->second.empty() || (s && s->Wireframe))
+            return 0;
+        uint64_t h = 0xCBF29CE484222325ull;
+        auto mix = [&h](const void* data, size_t size) {
+            const unsigned char* p = (const unsigned char*)data;
+            for (size_t i = 0; i < size; ++i)
+            {
+                h ^= p[i];
+                h *= 0x100000001B3ull;
+            }
+        };
+        auto mixValue = [&mix](const auto& v) { mix(&v, sizeof(v)); };
+        mixValue(it->second.size());
+        for (const auto& d : it->second)
+        {
+            if (d.WindParams.y > 0.0f || d.Morph != 0)
+                return 0;
+            mixValue(d.Type);
+            mixValue(d.Draw);
+            mixValue(d.Transform);
+            mixValue(d.Cull);
+            const Texture2D* cutout = d.Cutout.get();
+            mixValue(cutout);
+            mixValue(d.AlphaClip);
+            mixValue(d.Alpha);
+            mixValue(d.UVScale);
+            mixValue(d.UVOffset);
+            mixValue(d.InstanceBuffer);
+            mixValue(d.FirstInstance);
+            mixValue(d.InstanceCount);
+            const SkinnedMesh* skinned = d.SkinnedRef.get();
+            mixValue(skinned);
+            if (d.Bones && !d.Bones->empty())
+                mix(d.Bones->data(), d.Bones->size() * sizeof(glm::mat4));
+        }
+        return h == 0 ? 1 : h;
+    }
+
     bool Renderer3D::RenderGeometryDepth(const void* view, const glm::mat4& viewProj)
     {
         auto it = s_Geometry.find(view);

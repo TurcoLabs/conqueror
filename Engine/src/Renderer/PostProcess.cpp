@@ -2728,22 +2728,25 @@ namespace Conqueror
             // 334: tam derinlik (bu karenin opak çizimleri titreşimsiz, çıktı çözünürlüğünün 3 katında; ExactDepth). Çıktı pikselinin kendi
             // yüzeyi bu karede hiçbir iç örneğe denk gelmediyse (köprünün altındaki ince gökyüzü şeridi, küplerin arası) ve önceki karenin tam
             // derinliği geçmişin aynı yüzeyden geldiğini gösteriyorsa geçmiş kırpılmaz (TAAU.cqsh). Bir sonraki karede de çizimler kaydedilir.
-            // TAAU tam derinliği yalnız kamera hareket ederken kullanır: kamera dururken çizilmez; hareketin ilk karesinde önceki karenin tam
-            // derinliği de önceki matrisle çizilir (nesneler bu karedeki yerlerinde; kendi hızıyla hareket eden nesnenin pikseli onu kullanmaz)
+            // Hareketin ilk karesinde önceki karenin tam derinliği geçersizse o da önceki matrisle çizilir (nesneler bu karedeki yerlerinde; kendi hızıyla hareket eden nesnenin pikseli onu kullanmaz)
             m_WantDepthReplayTAAU = true;
-            const int exactNow = m_TAAUExactIndex ^ 1;
             for (auto& e : m_TAAUExact)
                 if (!e)
                     e = std::make_unique<ExactDepth>(4);
-            if (!m_CameraStill)
+            // 314 / 330: kamera dururken de kullanılır (kenar piksellerinin birikimi). Görüş-izdüşümü ve kayıtlı çizimler (imza) son çizilen
+            // tam derinlikle aynıysa yeniden çizilmez: önceki ve bu karenin tam derinliği aynı doku
+            const uint64_t exactSig = Renderer3D::GetGeometryDepthSignature(this);
+            const ExactDepth* exactLast = m_TAAUExact[m_TAAUExactIndex].get();
+            const bool exactReuse = m_CameraStill && exactSig != 0 && exactSig == m_TAAUExactSig && m_TAAUExactValid[m_TAAUExactIndex] && historyValid
+                                    && exactLast && exactLast->Width() == outW && exactLast->Height() == outH && m_TAAUExactViewProj == m_FinalViewProj;
+            const int exactNow = exactReuse ? m_TAAUExactIndex : (m_TAAUExactIndex ^ 1);
+            if (!exactReuse)
             {
                 m_TAAUExactValid[exactNow] = m_TAAUExact[exactNow]->Render(this, m_FinalViewProj, m_FinalProjection, outW, outH, 2);
+                m_TAAUExactSig = m_TAAUExactValid[exactNow] ? exactSig : 0;
+                m_TAAUExactViewProj = m_FinalViewProj;
                 if (m_TAAUExactValid[exactNow] && !m_TAAUExactValid[m_TAAUExactIndex] && historyValid && m_HasPrevViewProj)
                     m_TAAUExactValid[m_TAAUExactIndex] = m_TAAUExact[m_TAAUExactIndex]->Render(this, m_PrevViewProj, m_FinalProjection, outW, outH);
-            }
-            else
-            {
-                m_TAAUExactValid[0] = m_TAAUExactValid[1] = false;
             }
             const ExactDepth* exactPrev = m_TAAUExact[m_TAAUExactIndex].get();
             const bool exactPrevOk = historyValid && m_TAAUExactValid[exactNow] && exactPrev && m_TAAUExactValid[m_TAAUExactIndex]
@@ -2764,6 +2767,10 @@ namespace Conqueror
                 exactFill->SetInt("u_ExactRange", 3);
                 exactFill->SetInt("u_ExactPrevRange", 4);
                 exactFill->SetInt("u_HasExactPrev", exactPrevOk ? 1 : 0);
+                // 314 / 330: kamera dururken siluet yakınındaki piksellerin örneği (TAAU'nun duran kamera birikimi)
+                exactFill->SetInt("u_Still", m_CameraStill ? 1 : 0);
+                exactFill->SetInt("u_ExactWide", 5);
+                exactFill->SetInt("u_ExactShare", 6);
                 exactFill->SetMat4("u_InvViewProj", m_FinalInvViewProj);
                 exactFill->SetMat4("u_InvViewProjNow", glm::inverse(m_FinalViewProj));
                 exactFill->SetMat4("u_PrevViewProj", m_PrevViewProj);
@@ -2776,6 +2783,8 @@ namespace Conqueror
                 BindTexture(2, m_TAAUHistory[m_TAAUIndex].Texture);
                 BindTexture(3, m_TAAUExact[exactNow]->RangeTexture());
                 BindTexture(4, exactPrevOk ? exactPrev->RangeTexture() : 0);
+                BindTexture(5, m_TAAUExact[exactNow]->WideTexture());
+                BindTexture(6, m_TAAUExact[exactNow]->ShareTexture());
                 PostProcess::DrawFullscreenQuad();
                 Renderer::GetStats().PostProcessPasses++;
                 exactFar = true;
@@ -2812,6 +2821,7 @@ namespace Conqueror
             taau->SetInt("u_Reactive", 5);
             taau->SetInt("u_HasReactive", m_ReactiveUsed ? 1 : 0);
             taau->SetInt("u_HasExact", m_TAAUExactValid[exactNow] ? 1 : 0);
+            taau->SetInt("u_HasExactStill", m_CameraStill && exactFar ? 1 : 0);
             taau->SetInt("u_HasExactPrev", exactPrevOk ? 1 : 0);
             taau->SetInt("u_ExactRange", 11);
             taau->SetInt("u_ExactPrevRange", 12);

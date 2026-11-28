@@ -321,6 +321,7 @@ namespace Conqueror
         bool m_TAAUExactValid[2] = { false, false };
         int m_TAAUExactIndex = 0;
         glm::mat4 m_TAAUExactViewProj{ 1.0f };   // m_TAAUExact[m_TAAUExactIndex]'in çizildiği görüş-izdüşümü
+        uint64_t m_TAAUExactSig = 0;              // ve kayıtlı çizimlerin imzası (Renderer3D::GetGeometryDepthSignature)
         // Snapdragon GSR 2: hareket + derinlik kırpma (iç çözünürlük) ve çıktı çözünürlüğünde geçmiş (RGBA16F, LDR)
         RenderTarget m_SGSR2Motion;
         RenderTarget m_SGSR2History[2];

@@ -269,6 +269,10 @@ namespace Conqueror
         // tamponunun derinliğine verilen görüş-izdüşümüyle yeniden çizer; renk yazılmaz, derinlik testi / yazma ve hedef çağıranın.
         // Kayıt yoksa ya da tel kafes görünümündeyse (sahne derinliği yalnız çizgiler) false
         static bool RenderGeometryDepth(const void* view, const glm::mat4& viewProj);
+        // 314: bu görünümün kayıtlı derinlik çizimlerinin imzası (mesh, dönüşüm, yüz atma, alfa kesme, örnek tamponu, kemik paleti). Aynı
+        // imza ve aynı görüş-izdüşümüyle RenderGeometryDepth aynı derinliği verir. 0: önbelleğe alınamaz (kayıt yok, rüzgârlı ağaç ya da
+        // biçim hedefi: her karede değişir)
+        static uint64_t GetGeometryDepthSignature(const void* view);
         // Bu görünümde nokta / spot ışıkların toplam gücü önceki çağrıdan beri değişti mi (namlu alevi ışığı yanıp söner):
         // TAA yalnız böyle karelerde aydınlığı değişen piksellerde geçmişe az güvenir
         static bool ConsumeLightingChange(const void* view);

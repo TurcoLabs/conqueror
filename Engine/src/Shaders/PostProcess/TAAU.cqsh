@@ -61,6 +61,7 @@ uniform int u_HasExactPrev = 0;
 uniform sampler2D u_ExactRange;
 uniform sampler2D u_ExactPrevRange;
 uniform sampler2D u_ExactFar;         // 334: iki yüzeyli pikselin 3x3'e düşmeyen uzak yüzeyinin rengi (ExactFill.cqsh; a 1: var)
+uniform int u_HasExactStill = 0;      // 314 / 330: kamera duruyor, u_ExactFar siluet yakınındaki pikselin örneği (a: ağırlığı, 0: yok)
 uniform sampler2D u_ExactWide;    // u_ExactRange'in 5x5 çıktı pikselindeki en yakını / en uzağı (ExactDepthRange.cqsh, mod 1 / 2)
 uniform sampler2D u_ExactShare;   // örneklerin en yakın yüzeye düşen payı (ExactDepthRange.cqsh)
 uniform mat4 u_InvViewProjNow;   // bu karenin titreşimsiz ters görüş-izdüşümü
@@ -765,9 +766,12 @@ void main()
     bool settleYoung = settle && accBefore < 3.99;
     if (settle && !settleYoung)
     {
-        bool narrow = thinGap;
-        current = narrow ? sumG / max(wsumG, 1e-4) : sumN / max(wsumN, 1e-4);
-        float wNear = narrow ? wmaxG : wmaxN;
+        // 314 / 330: siluetin yakınında örnek tam derinliğin yüzeylerinden (ExactFill.cqsh, u_Still): dar süzgeç komşu yüzeyin örneğini de
+        // topluyor, duvar üstü basamaklı birikiyordu
+        vec4 exS = u_HasExactStill == 1 ? texelFetch(u_ExactFar, outPix, 0) : vec4(0.0);
+        bool narrow = thinGap && exS.a <= 0.0;
+        current = exS.a > 0.0 ? exS.rgb : (narrow ? sumG / max(wsumG, 1e-4) : sumN / max(wsumN, 1e-4));
+        float wNear = exS.a > 0.0 ? exS.a : (narrow ? wmaxG : wmaxN);
         alphaSettle = wNear / (min(accBefore, u_AccCap) + wNear);
         acc = min(accBefore + wNear, u_AccCap);
         if (u_SettleReset == 1)
