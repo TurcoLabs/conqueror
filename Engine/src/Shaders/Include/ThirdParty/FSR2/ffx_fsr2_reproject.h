@@ -103,9 +103,58 @@ void ComputeReprojectedUVs(const AccumulationPassCommonParams params, FFX_PARAME
     bIsExistingSample = IsUvInside(fReprojectedHrUv);
 }
 
+// Conqueror Engine change (344): the colour history is resampled with Lanczos-3 (6 x 6) instead of the 4 x 4 Lanczos-2. While the camera
+// moves the history is resampled every frame at a sub-pixel offset; Lanczos-2 weakened a one-pixel line by about a tenth per frame at a
+// half-pixel shift and the loss accumulated (thin texture lines and the gaps between cubes faded and flickered while orbiting; the engine's
+// native TAA uses Lanczos-3 for the same reason). Ringing is clamped to the range of the 4 x 4 inner footprint; the alpha (still-frame count
+// and temporal reactive factor, see below) is taken from the nearest texel, not interpolated
+FfxFloat32 CqLanczos3(FfxFloat32 x)
+{
+    x = abs(x);
+    if (x < 1e-4f)
+        return 1.0f;
+    if (x >= 3.0f)
+        return 0.0f;
+    const FfxFloat32 px = 3.14159265f * x;
+    return 3.0f * sin(px) * sin(px / 3.0f) / (px * px);
+}
+
+FfxFloat32x4 CqHistorySampleL3(FfxFloat32x2 fUv, FfxInt32x2 iSize)
+{
+    const FfxFloat32x2 fPx = fUv * FfxFloat32x2(iSize) - 0.5f;
+    const FfxFloat32x2 fBase = floor(fPx);
+    const FfxFloat32x2 f = fPx - fBase;
+    const FfxInt32x2 iBase = FfxInt32x2(fBase);
+    FfxFloat32 wx[6], wy[6];
+    for (FfxInt32 i = 0; i < 6; ++i)
+    {
+        wx[i] = CqLanczos3(FfxFloat32(i - 2) - f.x);
+        wy[i] = CqLanczos3(FfxFloat32(i - 2) - f.y);
+    }
+    FfxFloat32x3 fSum = FfxFloat32x3(0.0f, 0.0f, 0.0f);
+    FfxFloat32 fWSum = 0.0f;
+    FfxFloat32x3 fMin = FfxFloat32x3(1e30f, 1e30f, 1e30f), fMax = FfxFloat32x3(-1e30f, -1e30f, -1e30f);
+    for (FfxInt32 j = 0; j < 6; ++j)
+        for (FfxInt32 i = 0; i < 6; ++i)
+        {
+            const FfxInt32x2 iPx = clamp(iBase + FfxInt32x2(i - 2, j - 2), FfxInt32x2(0, 0), iSize - FfxInt32x2(1, 1));
+            const FfxFloat32x3 c = LoadHistory(iPx).rgb;
+            const FfxFloat32 w = wx[i] * wy[j];
+            fSum += c * w;
+            fWSum += w;
+            if (i >= 1 && i <= 4 && j >= 1 && j <= 4)
+            {
+                fMin = min(fMin, c);
+                fMax = max(fMax, c);
+            }
+        }
+    const FfxInt32x2 iNearest = clamp(FfxInt32x2(floor(fPx + 0.5f)), FfxInt32x2(0, 0), iSize - FfxInt32x2(1, 1));
+    return FfxFloat32x4(clamp(fSum / max(fWSum, 1e-4f), fMin, fMax), LoadHistory(iNearest).w);
+}
+
 void ReprojectHistoryColor(const AccumulationPassCommonParams params, FFX_PARAMETER_OUT FfxFloat32x3 fHistoryColor, FFX_PARAMETER_OUT FfxFloat32 fTemporalReactiveFactor, FFX_PARAMETER_OUT FfxBoolean bInMotionLastFrame, FFX_PARAMETER_OUT FfxFloat32 fStillFrames)
 {
-    FfxFloat32x4 fHistory = HistorySample(params.fReprojectedHrUv, DisplaySize());
+    FfxFloat32x4 fHistory = CqHistorySampleL3(params.fReprojectedHrUv, DisplaySize());
 
     fHistoryColor = PrepareRgb(fHistory.rgb, Exposure(), PreviousFramePreExposure());
 

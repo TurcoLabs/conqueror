@@ -7555,6 +7555,66 @@ namespace Conqueror::Editor
             if (limit >= 0.0f && hf > limit) { err = std::string("over the limit: ") + line; return false; }
             return true;
         });
+        // image_seq_flips <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [max %]: iki screenshot_frames dizisinde (aynı kamera yolu: başvuru
+        // SSAA, sınanan kip) bölgede sınanan karenin başvurudan farkının art arda iki karede 8 seviyeden çok ve ters yönde değiştiği (ileri geri
+        // titreyen) piksellerin kare başına oranı (344: FSR AA + NIS'te sağ tıkla yörüngede dönerken uzaktaki duvarın doku çizgileri titriyordu)
+        Automation::RegisterCommand("image_seq_flips", [](const Args& a, std::string& err) {
+            if (a.size() < 9) { err = "image_seq_flips <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [max %]"; return false; }
+            const int first = std::atoi(a[3].c_str()), last = std::atoi(a[4].c_str());
+            const int x0 = std::atoi(a[5].c_str()), y0 = std::atoi(a[6].c_str()), x1 = std::atoi(a[7].c_str()), y1 = std::atoi(a[8].c_str());
+            float limit = -1.0f;
+            for (size_t k = 9; k + 1 < a.size(); k += 2)
+                if (a[k] == "max") limit = (float)std::atof(a[k + 1].c_str());
+            const int rw = x1 - x0, rh = y1 - y0;
+            if (rw <= 0 || rh <= 0) { err = "empty region"; return false; }
+            long flips = 0, pixels = 0;
+            int frames = 0;
+            std::vector<float> e0, e1, e2;
+            int have = 0;
+            for (int f = first; f <= last; ++f)
+            {
+                int w = 0, h = 0, n = 0, tw = 0, th = 0, tn = 0;
+                unsigned char* r = stbi_load((a[1] + "_" + std::to_string(f) + ".png").c_str(), &w, &h, &n, 1);
+                unsigned char* t = stbi_load((a[2] + "_" + std::to_string(f) + ".png").c_str(), &tw, &th, &tn, 1);
+                if (!r || !t || w != tw || h != th || x1 > w || y1 > h)
+                {
+                    if (r) stbi_image_free(r);
+                    if (t) stbi_image_free(t);
+                    have = 0;
+                    continue;
+                }
+                std::vector<float> e((size_t)rw * rh);
+                for (int y = 0; y < rh; ++y)
+                    for (int x = 0; x < rw; ++x)
+                    {
+                        const size_t i = (size_t)(y + y0) * w + (x + x0);
+                        e[(size_t)y * rw + x] = (float)t[i] - (float)r[i];
+                    }
+                stbi_image_free(r);
+                stbi_image_free(t);
+                e0.swap(e1);
+                e1.swap(e2);
+                e2.swap(e);
+                have = std::min(have + 1, 3);
+                if (have < 3)
+                    continue;
+                for (size_t i = 0; i < e2.size(); ++i)
+                {
+                    const float d1 = e1[i] - e0[i], d2 = e2[i] - e1[i];
+                    if (std::abs(d1) > 8.0f && std::abs(d2) > 8.0f && ((d1 > 0.0f) != (d2 > 0.0f)))
+                        ++flips;
+                }
+                pixels += (long)e2.size();
+                ++frames;
+            }
+            if (frames == 0 || pixels == 0) { err = "no frames"; return false; }
+            const double pct = 100.0 * (double)flips / (double)pixels;
+            char line[200];
+            std::snprintf(line, sizeof(line), "SEQ FLIPS frames %d-%d: %.4f %% of the region per frame (%ld flips in %d frames)", first, last, pct, flips, frames);
+            Automation::Report(line);
+            if (limit >= 0.0f && pct > limit) { err = std::string("over the limit: ") + line; return false; }
+            return true;
+        });
         // image_seq_gap_dip <refPrefix> <prefix> <first> <last> x0 y0 x1 y1 [blue] [min r]: iki screenshot_frames dizisinde (önek_N.png; aynı kamera
         // yolu, örneğin SSAA ve sınanan kip) bölgedeki dikey ince koyu çizgilerin (başvuruda iki yanındaki ±2 pikselden 12 seviyeden çok koyu
         // pikseller: piramidin küplerinin arası) koyuluğu; sınanan kipte çizgi ±1 piksel kayabilir. Bütün karelerin toplam koyuluk oranı

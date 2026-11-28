@@ -1,0 +1,27 @@
+# template: fps
+# 344: FSR AA + NIS'te Viewport'ta sağ tıkla yörüngede dönerken (odak noktası çevresinde, kamera yer değiştirir) biraz uzaktan bakınca hafif
+# yanıp sönme vardı. Uzak pozda (45 m) yakındaki sınır duvarının doku çizgileri her karede ileri geri titriyordu: FSR 2 geçmişini Lanczos-2
+# (4x4) ile yeniden örnekliyordu, yarım piksel kaymada ince çizgi karede ~%10 zayıflıyordu. Lanczos-3 (6x6) ile: duvar yüzünde titreyen
+# piksel 18733 -> 6238 (yerel TAA 6141). Ölçü: SSAA ve FSR AA + NIS aynı yörüngede kaydedilir, duvar yüzü bölgesinde SSAA'ya göre hatası
+# art arda iki karede ters yönde 8 seviyeden çok değişen piksellerin kare başına oranı (eski ~%0.155, yeni ~%0.052)
+timeout 600
+wait_until 3000 layout_settled
+wait 10
+focus Viewport
+view_option grid off
+cvar r.AntiAliasing 7
+cvar r.Upscaler 0
+camera 45 6 0 0 2 0
+wait 150
+screenshot_frames {work}/orbit344_ssaa 70
+camera_spin 10 0 70
+wait 75
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+camera 45 6 0 0 2 0
+wait 150
+screenshot_frames {work}/orbit344_fsr 70
+camera_spin 10 0 70
+wait 75
+image_seq_flips {work}/orbit344_ssaa {work}/orbit344_fsr 3 68 405 560 1437 740 max 0.1
+quit
