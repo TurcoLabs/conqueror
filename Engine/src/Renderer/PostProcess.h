@@ -187,6 +187,8 @@ namespace Conqueror
         void RunBloom(const PostProcessSettings& settings);
         // target / source: başka hedefe başka HDR girdisiyle (354: kısa ışık değişimi çıkarılmış görüntü); varsayılan m_LDR ve sahne
         void RunComposite(const PostProcessSettings& settings, float time, RenderTarget* target = nullptr, uint32_t source = 0);
+        // 354 / 338: kısa ışık değişimi çıkarılmış görüntü m_LDRUnlit'e (kısa değişim varsa true)
+        bool RenderTransientSplit(const PostProcessSettings& settings, bool historyValid);
         void RunFinal(const PostProcessSettings& settings, uint32_t outputFramebuffer, const int outputViewport[4]);
         // Zamansal yükselticinin çıktısı için kamera dururken titreşim tutucu (FSR2Hold.cqsh); sonuç dokusu. owner: 1 FSR 2, 2 SGSR 2, 3 TAA (NIS'ten önce)
         uint32_t RunStillHold(int owner, uint32_t source, uint32_t w, uint32_t h, uint32_t reactive, uint32_t motion, bool still, bool reset);
@@ -225,6 +227,8 @@ namespace Conqueror
         // 354: FSR AA'da kısa ışık değişiminin (namlu alevi) katkısı çıkarılmış HDR sahne ve onun Composite çıktısı (FSR 2'nin girdisi),
         // FSR 2 çıktısına ışıklı / ışıksız farkı eklenmiş gösterim
         RenderTarget m_TransientHDR, m_LDRUnlit, m_FSR2Display;
+        RenderTarget m_TAAUTransientDisplay;   // 338: TAAU'nun ışıksız çıktısı + kısa ışık değişimi farkı
+        RenderTarget m_TAAUTransientInput;     // 338: kenar yumuşatılmış girdi - kısa ışık değişimi farkı
         float m_CompositeTime = 0.0f;
         uint32_t m_DitherFrame = 0;   // 336: Composite'in titreşim deseninin kare sırası (ışıksız ikinci Composite aynısını kullanır)
         bool m_DitherAnimate = false;   // titreşimli zamansal yöntemde kamera hareket ediyor: desen kayar; dururken sabit (kareler bit bit aynı)

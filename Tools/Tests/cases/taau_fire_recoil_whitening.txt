@@ -1,0 +1,49 @@
+# template: fps
+# 338 (yeniden doğrulamada bulundu): TAA + NIS'te köprünün altında geri tepmeyle ateş edince tavanın karo çizgileri yarım saniye beyaz
+# kalıyordu (şablonun varsayılanı geri tepme açık; eski ceiling_fire_whitening testi onu kapatıyordu). TAAU'nun ışık dondurması yalnız duran
+# pikseli korur; kamera kıpırdayınca alevli kare geçmişe giriyordu. Kısa ışık değişimi artık TAAU'nun girdisinden çıkarılır (FSR AA'daki
+# gibi, 354), gösterilene farkı eklenir. Ölçü: SSAA'ya göre düz tavan alanında 12 seviyeden çok sapan piksel, ateşten sonraki 31 karede
+# (eski kare başına 182, yeni 3; yerel TAA 17)
+timeout 400
+wait 60
+focus Game
+play
+wait 30
+script set Pistol@Weapon hipSpread float 0
+script set Pistol@Weapon aimSpread float 0
+script set Pistol@Weapon moveSpread float 0
+cvar r.AntiAliasing 7
+cvar r.Upscaler 0
+entity move Player 0 0.9 -11.8
+wait 4
+script set Player@FirstPersonShooter yaw float 0
+script set Player@FirstPersonShooter pitch float 12
+wait 120
+random_seed 7
+record_start png fixed fps=60 out={work}/fire338r_ref
+wait 6
+script set Player@FirstPersonShooter fireInput bool true
+wait 2
+script set Player@FirstPersonShooter fireInput bool false
+wait 40
+record_stop
+wait 30
+cvar r.AntiAliasing 3
+cvar r.Upscaler 3
+entity move Player 0 0.9 -11.8
+wait 4
+script set Player@FirstPersonShooter yaw float 0
+script set Player@FirstPersonShooter pitch float 12
+wait 120
+random_seed 7
+record_start png fixed fps=60 out={work}/fire338r_nis
+wait 6
+script set Player@FirstPersonShooter fireInput bool true
+wait 2
+script set Player@FirstPersonShooter fireInput bool false
+wait 40
+record_stop
+image_seq_trail {work}/fire338r_ref {work}/fire338r_nis 9 39 0 0 1034 170 max 60 diff 12
+stop
+wait 5
+quit

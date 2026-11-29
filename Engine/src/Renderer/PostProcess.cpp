@@ -276,6 +276,8 @@ namespace Conqueror
         DestroyTarget(m_TAAUExactHist);
         DestroyTarget(m_LDRUnlit);
         DestroyTarget(m_FSR2Display);
+        DestroyTarget(m_TAAUTransientDisplay);
+        DestroyTarget(m_TAAUTransientInput);
         m_FSR2LightChangeFrames = 0;
         for (uint32_t& fb : m_FSR2HoldFramebuffer)
         {
@@ -1812,6 +1814,63 @@ namespace Conqueror
         Renderer::GetStats().PostProcessPasses += (uint32_t)(m_BloomMips.size() * 2);
     }
 
+    // 354 / 338: kısa süren ışık değişiminin (namlu alevinin nokta ışığı) katkısı sahneden çıkarılır (TransientLight.cqsh mod 0), ışıksız HDR
+    // Composite'ten geçirilip m_LDRUnlit'e yazılır. Zamansal yöntem (FSR 2, TAAU) bu ışıksız görüntüyü biriktirir, gösterilene bu karenin
+    // ışıklı / ışıksız farkı eklenir: geçmiş alevli kareyi hiç görmez. Kısa değişim yoksa false (Renderer3D::GetTransientLights her karede
+    // çağrılır: ışıkların kararlı değeri izlenir)
+    bool PostProcessStack::RenderTransientSplit(const PostProcessSettings& settings, bool historyValid)
+    {
+        auto transientPass = PostProcess::GetShader("TransientLight");
+        Renderer3D::TransientLights transient;
+        if (!Valid(transientPass) || !Renderer3D::GetTransientLights(this, historyValid, transient))
+            return false;
+        EnsureTarget(m_TransientHDR, m_Width, m_Height, GL_RGBA16F);
+        EnsureTarget(m_LDRUnlit, m_LDR.Width, m_LDR.Height, GL_RGBA8);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_TransientHDR.Framebuffer);
+        glViewport(0, 0, (GLsizei)m_Width, (GLsizei)m_Height);
+        transientPass->Bind();
+        transientPass->SetInt("u_Mode", 0);
+        transientPass->SetInt("u_Scene", 0);
+        transientPass->SetInt("u_Depth", 1);
+        transientPass->SetInt("u_GNormal", 2);
+        transientPass->SetInt("u_GAlbedo", 3);
+        transientPass->SetInt("u_BRDFLUT", 4);
+        transientPass->SetMat4("u_InvViewProj", m_FinalInvViewProj);
+        transientPass->SetFloat3("u_CameraPos", m_FinalCameraPos);
+        transientPass->SetInt("u_PointCount", transient.PointCount);
+        transientPass->SetInt("u_SpotCount", transient.SpotCount);
+        for (int i = 0; i < transient.PointCount; ++i)
+        {
+            const auto& l = transient.Points[i];
+            const std::string k = "[" + std::to_string(i) + "]";
+            transientPass->SetFloat4("u_PointPosRange" + k, l.PositionRange);
+            transientPass->SetFloat4("u_PointColor" + k, l.Color);
+            transientPass->SetFloat4("u_PointAtten" + k, l.Attenuation);
+            transientPass->SetFloat4("u_PointProfile0" + k, l.Profile0);
+            transientPass->SetFloat4("u_PointProfile1" + k, l.Profile1);
+        }
+        for (int i = 0; i < transient.SpotCount; ++i)
+        {
+            const auto& l = transient.Spots[i];
+            const std::string k = "[" + std::to_string(i) + "]";
+            transientPass->SetFloat4("u_SpotPosRange" + k, l.PositionRange);
+            transientPass->SetFloat4("u_SpotColor" + k, l.Color);
+            transientPass->SetFloat4("u_SpotDirCos" + k, l.Direction);
+            transientPass->SetFloat4("u_SpotAttenCosInner" + k, l.Attenuation);
+            transientPass->SetFloat4("u_SpotProfile0" + k, l.Profile0);
+            transientPass->SetFloat4("u_SpotProfile1" + k, l.Profile1);
+        }
+        BindTexture(0, m_Source ? m_Source : GetSceneColorTexture());
+        BindTexture(1, GetSceneDepthTexture());
+        BindTexture(2, GetSceneNormalTexture());
+        BindTexture(3, GetSceneAlbedoTexture());
+        BindTexture(4, EnvironmentMap::GetBRDFLUT());
+        PostProcess::DrawFullscreenQuad();
+        RunComposite(settings, m_CompositeTime, &m_LDRUnlit, m_TransientHDR.Texture);
+        Renderer::GetStats().PostProcessPasses += 2;
+        return true;
+    }
+
     void PostProcessStack::RunComposite(const PostProcessSettings& settings, float time, RenderTarget* target, uint32_t source)
     {
         CQ_PROFILE_GPU("Composite");
@@ -2478,55 +2537,10 @@ namespace Conqueror
             uint32_t fsrInput = cur;
             {
                 auto transientPass = PostProcess::GetShader("TransientLight");
-                Renderer3D::TransientLights transient;
                 const bool canSplit = nativeFSR && fsrW == outW && fsrH == outH && cur == m_LDR.Texture && m_HasAlbedo && m_LitScene
                                       && Valid(transientPass) && GetSceneNormalTexture() && GetSceneAlbedoTexture();
-                if (canSplit && Renderer3D::GetTransientLights(this, m_FSR2Valid, transient))
+                if (canSplit && RenderTransientSplit(settings, m_FSR2Valid))
                 {
-                    EnsureTarget(m_TransientHDR, m_Width, m_Height, GL_RGBA16F);
-                    EnsureTarget(m_LDRUnlit, m_LDR.Width, m_LDR.Height, GL_RGBA8);
-                    glBindFramebuffer(GL_FRAMEBUFFER, m_TransientHDR.Framebuffer);
-                    glViewport(0, 0, (GLsizei)m_Width, (GLsizei)m_Height);
-                    transientPass->Bind();
-                    transientPass->SetInt("u_Mode", 0);
-                    transientPass->SetInt("u_Scene", 0);
-                    transientPass->SetInt("u_Depth", 1);
-                    transientPass->SetInt("u_GNormal", 2);
-                    transientPass->SetInt("u_GAlbedo", 3);
-                    transientPass->SetInt("u_BRDFLUT", 4);
-                    transientPass->SetMat4("u_InvViewProj", m_FinalInvViewProj);
-                    transientPass->SetFloat3("u_CameraPos", m_FinalCameraPos);
-                    transientPass->SetInt("u_PointCount", transient.PointCount);
-                    transientPass->SetInt("u_SpotCount", transient.SpotCount);
-                    for (int i = 0; i < transient.PointCount; ++i)
-                    {
-                        const auto& l = transient.Points[i];
-                        const std::string k = "[" + std::to_string(i) + "]";
-                        transientPass->SetFloat4("u_PointPosRange" + k, l.PositionRange);
-                        transientPass->SetFloat4("u_PointColor" + k, l.Color);
-                        transientPass->SetFloat4("u_PointAtten" + k, l.Attenuation);
-                        transientPass->SetFloat4("u_PointProfile0" + k, l.Profile0);
-                        transientPass->SetFloat4("u_PointProfile1" + k, l.Profile1);
-                    }
-                    for (int i = 0; i < transient.SpotCount; ++i)
-                    {
-                        const auto& l = transient.Spots[i];
-                        const std::string k = "[" + std::to_string(i) + "]";
-                        transientPass->SetFloat4("u_SpotPosRange" + k, l.PositionRange);
-                        transientPass->SetFloat4("u_SpotColor" + k, l.Color);
-                        transientPass->SetFloat4("u_SpotDirCos" + k, l.Direction);
-                        transientPass->SetFloat4("u_SpotAttenCosInner" + k, l.Attenuation);
-                        transientPass->SetFloat4("u_SpotProfile0" + k, l.Profile0);
-                        transientPass->SetFloat4("u_SpotProfile1" + k, l.Profile1);
-                    }
-                    BindTexture(0, m_Source ? m_Source : GetSceneColorTexture());
-                    BindTexture(1, GetSceneDepthTexture());
-                    BindTexture(2, GetSceneNormalTexture());
-                    BindTexture(3, GetSceneAlbedoTexture());
-                    BindTexture(4, EnvironmentMap::GetBRDFLUT());
-                    PostProcess::DrawFullscreenQuad();
-                    RunComposite(settings, m_CompositeTime, &m_LDRUnlit, m_TransientHDR.Texture);
-                    Renderer::GetStats().PostProcessPasses += 2;
                     fsrInput = m_LDRUnlit.Texture;
                     transientSplit = true;
                 }
@@ -2746,6 +2760,36 @@ namespace Conqueror
             // 349: parçacık varken de gösterilen renk ayrı hedefe yazılır (parçacığın altındaki yüzeyin geçmişi korunur, TAAU.cqsh)
             const bool particleFreeze = m_ReactiveUsed && historyValid;
             const bool separateDisplay = lightingFreeze || particleFreeze;
+            // 338 / 354: kısa ışık değişimi (namlu alevinin nokta ışığı) TAAU'nun girdisinden çıkarılır (FSR AA'daki gibi, RenderTransientSplit),
+            // gösterilene bu karenin ışıklı / ışıksız farkı eklenir (aşağıda). TAAU'nun ışık dondurması yalnız duran pikselde geçmişi koruyordu:
+            // geri tepmeyle kamera kıpırdayınca pikseller hareketli sayılıp alevli kare geçmişe giriyor, köprünün altındaki tavanın karo
+            // çizgileri yarım saniye beyaz kalıyordu
+            // Girdi ham kare değilse (Zamansal Kararlılıklı FXAA / SMAA önce kenar yumuşatır) farkı ondan çıkarılır (mod 3)
+            const uint32_t taauLit = m_LDR.Texture;
+            const bool taauSplit = m_HasAlbedo && m_LitScene && GetSceneNormalTexture() && GetSceneAlbedoTexture()
+                                   && RenderTransientSplit(settings, historyValid);
+            uint32_t taauInput = taauSplit ? m_LDRUnlit.Texture : cur;
+            if (taauSplit && cur != m_LDR.Texture)
+            {
+                auto transientSub = PostProcess::GetShader("TransientLight");
+                if (Valid(transientSub))
+                {
+                    EnsureTarget(m_TAAUTransientInput, m_LDR.Width, m_LDR.Height, GL_RGBA8);
+                    glBindFramebuffer(GL_FRAMEBUFFER, m_TAAUTransientInput.Framebuffer);
+                    glViewport(0, 0, (GLsizei)m_LDR.Width, (GLsizei)m_LDR.Height);
+                    transientSub->Bind();
+                    transientSub->SetInt("u_Mode", 3);
+                    transientSub->SetInt("u_Scene", 0);
+                    transientSub->SetInt("u_Lit", 1);
+                    transientSub->SetInt("u_Unlit", 2);
+                    BindTexture(0, cur);
+                    BindTexture(1, m_LDR.Texture);
+                    BindTexture(2, m_LDRUnlit.Texture);
+                    PostProcess::DrawFullscreenQuad();
+                    Renderer::GetStats().PostProcessPasses++;
+                    taauInput = m_TAAUTransientInput.Texture;
+                }
+            }
             // Ek hedefler bağlamalardan önce kurulur (CreateTarget kendi çerçeve tamponunu ve dokusunu bağlar: sonra kurulunca ilk
             // dondurulan karede TAAU yanlış hedefe ve yanlış dokularla çizip görüntüyü siyah bırakıyordu)
             if (separateDisplay)
@@ -2821,7 +2865,7 @@ namespace Conqueror
                 exactFill->SetFloat2("u_InTexel", invSize);
                 exactFill->SetFloat2("u_OutTexel", glm::vec2(1.0f / (float)outW, 1.0f / (float)outH));
                 exactFill->SetFloat2("u_JitterUV", m_JitterNDC * 0.5f);
-                BindTexture(0, cur);
+                BindTexture(0, taauInput);
                 BindTexture(1, GetSceneDepthTexture());
                 BindTexture(2, m_TAAUHistory[m_TAAUIndex].Texture);
                 BindTexture(3, m_TAAUExact[exactNow]->RangeTexture());
@@ -2947,8 +2991,8 @@ namespace Conqueror
                     taau->SetFloat4("u_ShadowBoxes[" + std::to_string(i) + "]", s_TAAUShadowBoxes[i]);
             }
             BindTexture(6, prevDepth ? m_PrevDepth : 0);
-            glTextureParameteri(cur, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            BindTexture(0, cur);
+            glTextureParameteri(taauInput, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            BindTexture(0, taauInput);
             BindTexture(1, m_TAAUHistory[m_TAAUIndex].Texture);
             BindTexture(2, GetSceneDepthTexture());
             BindTexture(3, normals);
@@ -2976,7 +3020,7 @@ namespace Conqueror
                 if (separateDisplay)
                     glNamedFramebufferTexture(m_TAAUHistory[ni].Framebuffer, GL_COLOR_ATTACHMENT2, 0, 0);
             }
-            glTextureParameteri(cur, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTextureParameteri(taauInput, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             m_TAAUIndex = ni;
             m_TAAUExactIndex = exactNow;
             m_TAAUValid = true;
@@ -2986,6 +3030,25 @@ namespace Conqueror
             // Keskinleştirme TAAU'nun kamera dururken kalan küçük titreşimini büyütür (285 / 288'deki gibi): önce FSR 2 / SGSR 2'deki duran
             // kamera tutucusu (owner 4), sonra keskinleştirici
             uint32_t taauResult = separateDisplay ? m_TAAUDisplay.Texture : m_TAAUHistory[ni].Texture;
+            auto transientShow = PostProcess::GetShader("TransientLight");
+            if (taauSplit && Valid(transientShow))
+            {
+                // 338: gösterilen = TAAU'nun ışıksız çıktısı + bu karenin ışıklı / ışıksız farkı (iç çözünürlükten büyütülerek, mod 2)
+                EnsureTarget(m_TAAUTransientDisplay, outW, outH, GL_RGBA16F);
+                glBindFramebuffer(GL_FRAMEBUFFER, m_TAAUTransientDisplay.Framebuffer);
+                glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
+                transientShow->Bind();
+                transientShow->SetInt("u_Mode", 2);
+                transientShow->SetInt("u_Scene", 0);
+                transientShow->SetInt("u_Lit", 1);
+                transientShow->SetInt("u_Unlit", 2);
+                BindTexture(0, taauResult);
+                BindTexture(1, taauLit);
+                BindTexture(2, m_LDRUnlit.Texture);
+                PostProcess::DrawFullscreenQuad();
+                Renderer::GetStats().PostProcessPasses++;
+                taauResult = m_TAAUTransientDisplay.Texture;
+            }
             uint32_t unsharpened = 0;
             // 292: geçmişi yeni reddedilen (açılan, nesnenin ayrıldığı) piksel ilk karelerde yalnız birkaç titreşimli düşük çözünürlüklü
             // örnekten oluşur: küp duvarın üstünden kaldırılınca duvar üstünün kenarı birkaç kare merdivenli kalıyordu. Yerel TAA'daki gibi

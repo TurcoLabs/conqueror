@@ -7,6 +7,8 @@
 // (ek 1), yayınık albedo (ek 2), konum sahnenin titreşimli derinliğinden. Nokta ve spot ışıkların gölgesi yok; sis ileri gölgelendiricideki
 // gibi uygulanır. u_*Color ışığın bu karedeki fazlası (ışık / renk x şiddet - kararlı değeri; sönen ışıkta negatif).
 // u_Mode 1: gösterim = u_Scene (FSR 2'nin ışıksız girdiden çıktısı) + u_Lit - u_Unlit (bu karenin ışıklı / ışıksız LDR görüntüsü)
+// u_Mode 2: aynısı TAAU için (u_Scene çıktı, u_Lit / u_Unlit iç çözünürlükte, iki doğrusal örneklenir)
+// u_Mode 3: TAAU'nun girdisi ham kare değilken (Zamansal Kararlılıklı FXAA / SMAA önce çalışır): u_Scene - (u_Lit - u_Unlit)
 #type vertex
 #version 450 core
 layout(location = 0) in vec2 a_Position;
@@ -87,6 +89,18 @@ void main()
     if (u_Mode == 1)
     {
         FragColor = vec4(clamp(scene.rgb + texelFetch(u_Lit, p, 0).rgb - texelFetch(u_Unlit, p, 0).rgb, 0.0, 1.0), scene.a);
+        return;
+    }
+    if (u_Mode == 3)
+    {
+        // 338: ışıksız TAAU girdisi, girdi ham kare değilken (önce FXAA / SMAA): girdi - (ışıklı - ışıksız), aynı çözünürlükte
+        FragColor = vec4(clamp(scene.rgb - texelFetch(u_Lit, p, 0).rgb + texelFetch(u_Unlit, p, 0).rgb, 0.0, 1.0), scene.a);
+        return;
+    }
+    if (u_Mode == 2)
+    {
+        // 338: TAAU (çıktı çözünürlüğü) + iç çözünürlükteki ışıklı / ışıksız fark, iki doğrusal büyütülerek
+        FragColor = vec4(clamp(scene.rgb + texture(u_Lit, v_UV).rgb - texture(u_Unlit, v_UV).rgb, 0.0, 1.0), 1.0);
         return;
     }
     vec4 gn = texelFetch(u_GNormal, p, 0);
