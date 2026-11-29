@@ -1,0 +1,18 @@
+# template: fps
+# 328 (yeniden doğrulamada bulundu): TSAA'da (iki titreşim konumu) Viewport öndeyken Play'e basınca Game görünümünde ilk karelerde kenarlar
+# sönerek ileri geri titriyordu. Geçmiş yeniden başlayınca eşit ağırlıklı birikim (1/2, 1/3, 1/4 ...) A, B, A, B dizisinde tek sayılı karelerde
+# son örneğe kayıyordu; iki konumda geçmiş iki örnekte tamamdır. Ölçü: Play'den sonraki 20 karede 8 seviyeden çok değişen piksel (eski %5.4,
+# yeni %0.4; sınır %2)
+wait_until 3000 layout_settled
+wait 10
+focus Viewport
+cvar r.AntiAliasing 13
+cvar r.Upscaler 0
+wait 90
+play
+game_flicker 20 0.395 0.415 0.495 0.627 max8% 2.0 max% 0.5
+wait 100
+stop
+viewport_flicker 20 0.355 0.52 0.43 0.64 max8% 2.0 max% 0.5
+wait 60
+quit
