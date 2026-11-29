@@ -190,7 +190,13 @@ namespace Conqueror::Editor
         if (m_Context && !m_Context->IsRuntimeScene() && EditorState::Get().IsEditing())
             warmup = std::max(warmup, m_PostStack.TakeDisocclusionWarmup(Renderer3D::HasVanishedObjects(&m_PostStack)));
         for (uint32_t i = 0; i < warmup; ++i)
+        {
             RenderView(Timestep(0.0f), false);
+            // İlk yeniden çizim zamansal yöntemi baştan başlattıysa (bayat kare başka bir yöntemle çizilmişti, geçmişten atıldı) ısınma
+            // yeni yöntemin döngüsüyle sürer
+            if (i == 0)
+                warmup = std::max(warmup, 1u + m_PostStack.TakeTemporalWarmup());
+        }
     }
 
     // Sahneyi görünümün boyutunda çiz. updateScene = false: yalnız çizim (panel boyutu ImGui karesinde değişince aynı karede yeni boyutta

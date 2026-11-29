@@ -997,6 +997,13 @@ namespace Conqueror
             phases = 8u;   // TSSAA (8TX)
         else
             phases = JitterPhaseCount();
+        // TAA gölgelendiricisi (TAA, TSAA, TSSAA, SMAA T2x, TXAA) durağan pikseli yeniden başladıktan 8 durgun kare sonra oturmuş yola alır
+        // (TAA.cqsh: stillAge >= 8), titreme tutması da birkaç karede oluşur. İki konumlu TSAA / T2x'te döngünün kalanı tek çizimdi: Game
+        // sekmesi daha önce hiç çizilmeden Play'e basınca ilk 7 karede pikseller güvenilir / sakin yoldan oturmuş yola geçerken kenarlar
+        // 4-5 karede 50 seviyeye varan bir kayışla yerine oturuyordu (Play'den sonraki 20 karede 8 seviyeden çok değişen piksel %4.0;
+        // 8 çizimde ilk görünen karede kenarın bir kısmı hâlâ sakin yolda, %0.08). TAA'nın 16 evresi kadar çizilince ilk kare oturmuş gelir
+        if (m_TAAVariant != 4)
+            phases = std::max(phases, 16u);
         // Bu kare ilk örnek; döngünün kalanı (en çok 31: %50 altı iç çözünürlükte süre sınırı, kalan örnekler normal birikir)
         return std::min(phases, 32u) - 1u;
     }
@@ -3650,7 +3657,27 @@ namespace Conqueror
         }
         // 345: bu kare bir önceki karenin istediği yapılandırmayla çizildi (BeginScene); sonraki karenin isteği farklıysa kare bayattır,
         // görünüm onu hemen yeni yapılandırmayla yeniden çizer (TakeTemporalWarmup)
-        m_ConfigStale = m_BeganConfigValid && !(WantedSceneConfig() == m_BeganConfig);
+        const SceneConfig wanted = WantedSceneConfig();
+        m_ConfigStale = m_BeganConfigValid && !(wanted == m_BeganConfig);
+        // Zamansal örnekleme (yöntem / titreşim dizisi) değişti: bu karenin örnekleri yeni yöntemin geçmişine ait değil, yöntem yeni
+        // yapılandırmayla yeniden çizilen karede baştan başlar (ısınma o yöntemin döngüsüyle sürer). Game sekmesi önce açıkken (TAA'yla
+        // çizilmiş) TSAA seçilip Play'e basınca ilk kare TAA'nın titreşimiyle çiziliyor, o örnek TSAA geçmişinde kalıp kenarlar 20 kareden
+        // uzun süre yavaşça kayıyordu (20 karede 8 seviyeden çok değişen piksel %0.4). Hata ayıklama görünümünün titreşimi kapatması
+        // (geçmiş donar, 275) burada sayılmaz
+        if (m_ConfigStale && (wanted.TAAVariant != m_BeganConfig.TAAVariant || wanted.TXAA != m_BeganConfig.TXAA ||
+                              wanted.MultisampleTAA != m_BeganConfig.MultisampleTAA || wanted.Stability != m_BeganConfig.Stability))
+        {
+            m_HistoryValid = false;
+            m_T2xValid = false;
+            m_StabValid = false;
+            m_TAAUValid = false;
+            m_FSR2Valid = false;
+            m_FSR2HoldValid = false;
+            m_DLSSValid = false;
+            m_XeSSValid = false;
+            m_MetalFXValid = false;
+            m_SGSR2Valid = false;
+        }
 
         glActiveTexture(GL_TEXTURE0);
         if (depthTest) glEnable(GL_DEPTH_TEST);

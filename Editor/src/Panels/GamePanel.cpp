@@ -66,10 +66,16 @@ namespace Conqueror::Editor
         // olunca (çoğunlukla aynı karede yeni boyutta yeniden çizilirken) kalan örnekler doldurulur
         if (!m_TabVisible || m_PendingWarmup == 0)
             return;
-        const uint32_t count = m_PendingWarmup;
+        uint32_t count = m_PendingWarmup;
         m_PendingWarmup = 0;
         for (uint32_t i = 0; i < count; ++i)
+        {
             RenderGame(Timestep(0.0f), isPlaying, true);
+            // İlk yeniden çizim zamansal yöntemi baştan başlattıysa (bayat kare başka bir yöntemle çizilmişti, geçmişten atıldı) ısınma
+            // yeni yöntemin döngüsüyle sürer
+            if (i == 0)
+                count = std::max(count, 1u + m_PostStack.TakeTemporalWarmup());
+        }
     }
 
     void GamePanel::RenderGame(Timestep ts, bool isPlaying, bool renderOnly)
