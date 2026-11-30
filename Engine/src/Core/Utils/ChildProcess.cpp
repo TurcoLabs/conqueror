@@ -3,7 +3,16 @@
 #include <cerrno>
 #include <cstring>
 
-#ifdef _WIN32
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+// Mobil / web / kum havuzlu sistemlerde dış program çalıştırılamaz (Android API < 28'de posix_spawn yok, iOS'ta yasak)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define CQ_NO_CHILD_PROCESS 1
+#endif
+
+#if defined(CQ_NO_CHILD_PROCESS)
+#elif defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -20,7 +29,7 @@ extern char** environ;
 
 namespace Conqueror
 {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CQ_NO_CHILD_PROCESS)
     namespace
     {
         // CommandLineToArgvW kurallarına göre tek argüman (boşluk / tırnak / ters bölü)
@@ -59,7 +68,10 @@ namespace Conqueror
             *exitCode = -1;
         if (argv.empty())
             return false;
-#ifdef _WIN32
+#if defined(CQ_NO_CHILD_PROCESS)
+        (void)stdinData; (void)workingDirectory; (void)onStdout;
+        return false;
+#elif defined(_WIN32)
         SECURITY_ATTRIBUTES sa{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
         HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr;
         if (!CreatePipe(&inRead, &inWrite, &sa, 0))
@@ -174,8 +186,14 @@ namespace Conqueror
             off += (size_t)n;
         }
         close(in[1]);
-        timespec zero{ 0, 0 };
-        while (sigtimedwait(&pipeSet, nullptr, &zero) > 0) {}
+        // Bekleyen SIGPIPE (sigtimedwait macOS / iOS'ta yok): beklemedeyse sigwait hemen döner
+        sigset_t pending;
+        sigemptyset(&pending);
+        if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE))
+        {
+            int sig = 0;
+            sigwait(&pipeSet, &sig);
+        }
         pthread_sigmask(SIG_SETMASK, &oldSet, nullptr);
         char buf[4096];
         while (true)

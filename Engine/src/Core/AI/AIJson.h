@@ -3,7 +3,6 @@
 #include "Core/Base/Base.h"
 #include <string>
 #include <vector>
-#include <utility>
 
 namespace Conqueror::AI
 {
@@ -16,7 +15,9 @@ namespace Conqueror::AI
         double Number = 0.0;
         std::string String;
         std::vector<JsonValue> Array;
-        std::vector<std::pair<std::string, JsonValue>> Object;
+        // Nesne: anahtar ve değer ayrı dizilerde (std::pair<string, JsonValue> clang'da eksik tür hatası veriyor)
+        std::vector<std::string> ObjectKeys;
+        std::vector<JsonValue> ObjectValues;
 
         bool IsNull() const { return Kind == Type::Null; }
         bool IsString() const { return Kind == Type::String; }

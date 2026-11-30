@@ -123,7 +123,8 @@ namespace Conqueror::AI
                         ++I;
                         JsonValue child;
                         if (!ParseValue(child)) return false;
-                        v.Object.emplace_back(std::move(key), std::move(child));
+                        v.ObjectKeys.push_back(std::move(key));
+                        v.ObjectValues.push_back(std::move(child));
                         SkipWs();
                         if (I < S.size() && S[I] == ',') { ++I; continue; }
                         if (I < S.size() && S[I] == '}') { ++I; break; }
@@ -204,12 +205,12 @@ namespace Conqueror::AI
                 case JsonValue::Type::Object:
                 {
                     out += '{';
-                    for (size_t i = 0; i < v.Object.size(); ++i)
+                    for (size_t i = 0; i < v.ObjectKeys.size(); ++i)
                     {
                         if (i) out += ',';
-                        out += Json::Quote(v.Object[i].first);
+                        out += Json::Quote(v.ObjectKeys[i]);
                         out += ':';
-                        SerializeInto(v.Object[i].second, out);
+                        SerializeInto(v.ObjectValues[i], out);
                     }
                     out += '}';
                     break;
@@ -221,8 +222,8 @@ namespace Conqueror::AI
     const JsonValue* JsonValue::Get(const std::string& key) const
     {
         if (Kind != Type::Object) return nullptr;
-        for (const auto& [k, v] : Object)
-            if (k == key) return &v;
+        for (size_t i = 0; i < ObjectKeys.size(); ++i)
+            if (ObjectKeys[i] == key) return &ObjectValues[i];
         return nullptr;
     }
 
