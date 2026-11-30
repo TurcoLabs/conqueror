@@ -82,6 +82,8 @@ namespace Conqueror::Editor
         // RenderGame + zamansal geçmiş yeniden başladıysa aynı sahne durumu titreşim döngüsünün kalanı kadar yeniden çizilir (339 / 328:
         // Play / Stop / sekme dönüşünde küplerin arası ilk karelerde yanıp sönmesin; oyunda kamera kesmesinde takılma olmasın diye yapılmaz)
         void RenderGameWarm(Timestep ts, bool isPlaying, bool renderOnly);
+        // Kayda (Record) ve ekran görüntüsüne giden kare: ısınma yeniden çizimlerinden sonra, Game görünümünde gösterilen son görüntü
+        void CaptureDisplayedFrame(Timestep ts);
 
         StatsPanel* m_StatsPanel = nullptr;
         bool m_StatsExpanded = true;

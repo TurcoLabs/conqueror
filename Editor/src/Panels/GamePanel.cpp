@@ -65,7 +65,11 @@ namespace Conqueror::Editor
         // Sekme gizliyken (oynarken arkada çizilir; Play'in ilk karesi sekme öne gelmeden, eski boyutta çizilir) ısıtılmaz: görünür
         // olunca (çoğunlukla aynı karede yeni boyutta yeniden çizilirken) kalan örnekler doldurulur
         if (!m_TabVisible || m_PendingWarmup == 0)
+        {
+            if (!renderOnly)
+                CaptureDisplayedFrame(ts);
             return;
+        }
         uint32_t count = m_PendingWarmup;
         m_PendingWarmup = 0;
         for (uint32_t i = 0; i < count; ++i)
@@ -75,6 +79,43 @@ namespace Conqueror::Editor
             // yeni yöntemin döngüsüyle sürer
             if (i == 0)
                 count = std::max(count, 1u + m_PostStack.TakeTemporalWarmup());
+        }
+        if (!renderOnly)
+            CaptureDisplayedFrame(ts);
+    }
+
+    void GamePanel::CaptureDisplayedFrame(Timestep ts)
+    {
+        // Kayıt ve ekran görüntüsü (son, post-process'li görüntü). Zamansal geçmiş yeniden başladığında (AA değişimi, Play) kare
+        // ısınma döngüsünde yeniden çizilir; ilk çizim gösterilmez. Eskiden kayıt ve ekran görüntüsü o ilk çizimi alıyordu: kayıtta her
+        // AA değişiminde ekranda hiç görünmeyen bulanık bir kare vardı
+        if (m_Framebuffer && m_ViewportSize.x > 0 && m_ViewportSize.y > 0)
+        {
+            const uint32_t width = static_cast<uint32_t>(m_ViewportSize.x);
+            const uint32_t height = static_cast<uint32_t>(m_ViewportSize.y);
+            uint32_t colorTex = m_Framebuffer->GetColorAttachmentRendererID(0);
+            Recorder::SubmitFrame(colorTex, width, height, ts.GetSeconds());
+            if (m_ScreenshotRequested)
+            {
+                m_ScreenshotRequested = false;
+                std::vector<uint8_t> pixels((size_t)width * height * 4);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glGetTextureImage(colorTex, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)pixels.size(), pixels.data());
+                for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+                auto project = Project::GetActiveProjectDirectory();
+                std::filesystem::path dir = (project.empty() ? std::filesystem::current_path() : project) / "Screenshots";
+                std::error_code ec;
+                std::filesystem::create_directories(dir, ec);
+                std::time_t t = std::time(nullptr);
+                char name[64];
+                std::strftime(name, sizeof(name), "Screenshot_%Y%m%d_%H%M%S.png", std::localtime(&t));
+                std::string path = (dir / name).string();
+                stbi_flip_vertically_on_write(1);
+                bool ok = stbi_write_png(path.c_str(), (int)width, (int)height, 4, pixels.data(), (int)width * 4) != 0;
+                stbi_flip_vertically_on_write(0);
+                if (ok) CQ_CORE_INFO("Screenshot saved: {0}", path);
+                else CQ_CORE_ERROR("Screenshot failed: {0}", path);
+            }
         }
     }
 
@@ -248,32 +289,6 @@ namespace Conqueror::Editor
                     m_UIInput.Up = m_UIInput.Down = m_UIInput.Space = false;
                 }
                 UISystem::RenderScreenSpace(*m_Context, { (float)width, (float)height });
-            }
-
-            // Kayıt ve ekran görüntüsü (son, post-process'li görüntü)
-            uint32_t colorTex = m_Framebuffer->GetColorAttachmentRendererID(0);
-            if (!renderOnly)
-                Recorder::SubmitFrame(colorTex, width, height, ts.GetSeconds());
-            if (m_ScreenshotRequested && !renderOnly)
-            {
-                m_ScreenshotRequested = false;
-                std::vector<uint8_t> pixels((size_t)width * height * 4);
-                glPixelStorei(GL_PACK_ALIGNMENT, 1);
-                glGetTextureImage(colorTex, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)pixels.size(), pixels.data());
-                for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
-                auto project = Project::GetActiveProjectDirectory();
-                std::filesystem::path dir = (project.empty() ? std::filesystem::current_path() : project) / "Screenshots";
-                std::error_code ec;
-                std::filesystem::create_directories(dir, ec);
-                std::time_t t = std::time(nullptr);
-                char name[64];
-                std::strftime(name, sizeof(name), "Screenshot_%Y%m%d_%H%M%S.png", std::localtime(&t));
-                std::string path = (dir / name).string();
-                stbi_flip_vertically_on_write(1);
-                bool ok = stbi_write_png(path.c_str(), (int)width, (int)height, 4, pixels.data(), (int)width * 4) != 0;
-                stbi_flip_vertically_on_write(0);
-                if (ok) CQ_CORE_INFO("Screenshot saved: {0}", path);
-                else CQ_CORE_ERROR("Screenshot failed: {0}", path);
             }
 
             m_Framebuffer->Unbind();
