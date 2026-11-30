@@ -1,4 +1,4 @@
-// 232: Debug Mode (Script Debugging) açıkken betik optimizasyonsuz derlenir (__OPTIMIZE__ tanımsız)
+// 232: When Debug Mode (Script Debugging) is enabled, scripts are compiled without optimization (__OPTIMIZE__ undefined)
 #include <Conqueror/Script.h>
 #include "NativeBridge.g.h"
 
