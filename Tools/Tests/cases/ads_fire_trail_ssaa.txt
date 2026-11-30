@@ -1,0 +1,52 @@
+# template: fps
+# 357: SSAA'da nişanlı atıştan sonra düz yüzeylerde iz kalıyor mu (ads_fire_trail'in SSAA hâli). İki kayıt da random_seed 7 ile başlar
+# (alevin dönüşü / boyu iki kayıtta aynı olsun); ilk kaydın bıraktığı mermi izi ikinci kayıtta önceden vardır, atıştan sonra ikisinde de
+# aynı yerdedir. Nişan bırakıldıktan sonra referanstan (kenar yumuşatmasız) sapan piksel: SSAA kare başına 0.2-0.3 (en çok 1), aynı
+# kaydın AA kapalı / AA kapalı karşılaştırması 0.0 (en çok 1). 30 Kasım'daki 5.2 / 9 tohumsuz kayıttan (alev ve mermi izi farkı) geliyordu
+timeout 400
+wait 60
+focus Game
+play
+wait 30
+entity move Player 0 0.9 9
+wait 4
+script set Player@FirstPersonShooter yaw float 0
+script set Player@FirstPersonShooter pitch float -3
+script set Pistol@Weapon recoilPitch float 0
+script set Pistol@Weapon recoilYaw float 0
+script set Pistol@Weapon hipSpread float 0
+script set Pistol@Weapon aimSpread float 0
+script set Pistol@Weapon moveSpread float 0
+cvar r.AntiAliasing 0
+cvar r.Upscaler 0
+wait 90
+random_seed 7
+record_start png fixed fps=60 out={work}/ads357_ref
+script set Player@FirstPersonShooter aimInput bool true
+wait 30
+script set Player@FirstPersonShooter fireInput bool true
+wait 2
+script set Player@FirstPersonShooter fireInput bool false
+wait 30
+script set Player@FirstPersonShooter aimInput bool false
+wait 40
+record_stop
+wait 60
+cvar r.AntiAliasing 7
+cvar r.Upscaler 0
+wait 90
+random_seed 7
+record_start png fixed fps=60 out={work}/ads357_ssaa
+script set Player@FirstPersonShooter aimInput bool true
+wait 30
+script set Player@FirstPersonShooter fireInput bool true
+wait 2
+script set Player@FirstPersonShooter fireInput bool false
+wait 30
+script set Player@FirstPersonShooter aimInput bool false
+wait 40
+record_stop
+image_seq_trail {work}/ads357_ref {work}/ads357_ssaa 64 100 300 230 760 560 max 2
+stop
+wait 5
+quit
