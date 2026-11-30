@@ -1,0 +1,8 @@
+# 267: AI panelinin "API key" seçeneğindeki sağlayıcı (OpenAI uyumlu kip) süreç içindeki sahte sunucuya karşı: model listesi, akışlı
+# yanıt (SSE, kaçışlı tırnak ve \u00e7), anahtarın Authorization başlığıyla gitmesi. İstek curl'e kabuksuz, yapılandırma standart girdiden
+# verilir (anahtar komut satırında görünmez)
+wait_until 3000 layout_settled
+wait 10
+ai_provider_selftest 47898
+wait 310
+quit

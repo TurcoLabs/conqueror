@@ -7,15 +7,11 @@
 #include <vector>
 #include <sstream>
 
-// Windows uyumluluğu (Linux kodu aynen durur): MSVC CRT'de popen/pclose yoktur,
-// _popen/_pclose aynı imzayla vardır.
-#ifdef _WIN32
-#define CQ_POPEN(cmd, mode) _popen(cmd, mode)
-#define CQ_PCLOSE(stream) _pclose(stream)
-#else
-#define CQ_POPEN(cmd, mode) popen(cmd, mode)
-#define CQ_PCLOSE(stream) pclose(stream)
-#endif
+#include <functional>
+#include <algorithm>
+#include <cstring>
+#include <cerrno>
+#include "Core/Utils/ChildProcess.h"
 
 
 namespace Conqueror::Networking {
@@ -184,76 +180,86 @@ namespace Conqueror::Networking {
         }
     }
 
+    namespace
+    {
+        // curl yapılandırma dosyası sözdiziminde tırnaklı değer (\\ \" \n \r \t kaçışları)
+        std::string CurlQuote(const std::string& v)
+        {
+            std::string out = "\"";
+            out.reserve(v.size() + 8);
+            for (char c : v)
+            {
+                switch (c)
+                {
+                    case '\\': out += "\\\\"; break;
+                    case '"': out += "\\\""; break;
+                    case '\n': out += "\\n"; break;
+                    case '\r': out += "\\r"; break;
+                    case '\t': out += "\\t"; break;
+                    default: out += c; break;
+                }
+            }
+            out += "\"";
+            return out;
+        }
+
+        const char* kStatusMarker = "__CQ_HTTP_STATUS__";
+
+        // İstek curl'e komut satırıyla değil standart girdiden yapılandırma olarak verilir: API anahtarı / yetki başlığı süreç listesinde
+        // (ps) görünmez, başlık ve gövde kabuğa hiç gitmez (eski hâli "curl -H \"...\"" komutunu kabukla çalıştırıyordu: değerdeki $( ) ya da
+        // ters tırnak kabukta çalışırdı). Gövde data-raw ile gider (@ ile başlasa da dosya okunmaz)
+        std::string BuildCurlConfig(const std::string& url, const std::string& method, const std::string& body,
+                                    const std::unordered_map<std::string, std::string>& headers, bool stream)
+        {
+            std::string cfg;
+            cfg += "silent\n";
+            if (stream)
+                cfg += "no-buffer\n";
+            cfg += "request = " + CurlQuote(method) + "\n";
+            cfg += "url = " + CurlQuote(url) + "\n";
+            for (const auto& [key, value] : headers)
+                cfg += "header = " + CurlQuote(key + ": " + value) + "\n";
+            if (!body.empty())
+                cfg += "data-raw = " + CurlQuote(body) + "\n";
+            cfg += std::string("write-out = ") + CurlQuote(std::string("\n") + kStatusMarker + "%{http_code}\n") + "\n";
+            return cfg;
+        }
+
+        // curl'ü kabuksuz başlatır, yapılandırmayı standart girdisine yazar, çıktısını parça parça onData'ya verir
+        bool RunCurl(const std::string& config, const std::function<void(const char*, size_t)>& onData)
+        {
+#ifdef _WIN32
+            const char* exe = "curl.exe";
+#else
+            const char* exe = "curl";
+#endif
+            return ChildProcess::Run({ exe, "--config", "-" }, config, std::string(), onData);
+        }
+    }
+
     HttpResponse WebClient::HttpsRequest(const std::string& url,
                                           const std::string& method,
                                           const std::string& body,
                                           const std::unordered_map<std::string, std::string>& headers)
     {
         HttpResponse response;
-        response.Status = 0;
-
-        // Construct curl command
-        std::string cmd = "curl -s -w \"\\n%{http_code}\" -X " + method;
-
-        for (const auto& [key, value] : headers)
-        {
-            // Escape double quotes in header values
-            std::string val = value;
-            size_t pos = 0;
-            while ((pos = val.find('"', pos)) != std::string::npos) {
-                val.replace(pos, 1, "\\\"");
-                pos += 2;
-            }
-            cmd += " -H \"" + key + ": " + val + "\"";
-        }
-
-        if (!body.empty())
-        {
-            // Escape body for single quote bash shell passing or use temporary data
-            std::string escapedBody = body;
-            size_t pos = 0;
-            while ((pos = escapedBody.find('\'', pos)) != std::string::npos) {
-                escapedBody.replace(pos, 1, "'\\''");
-                pos += 4;
-            }
-            cmd += " -d '" + escapedBody + "'";
-        }
-
-        cmd += " '" + url + "'";
-
-        FILE* pipe = CQ_POPEN(cmd.c_str(), "r");
-        if (!pipe)
+        std::string raw;
+        if (!RunCurl(BuildCurlConfig(url, method, body, headers, false), [&](const char* d, size_t n) { raw.append(d, n); }))
         {
             response.Body = "Failed to run curl binary";
             return response;
         }
-
-        char buffer[4096];
-        std::string rawOutput = "";
-        while (fgets(buffer, sizeof(buffer), pipe) != nullptr)
+        const size_t marker = raw.rfind(kStatusMarker);
+        if (marker != std::string::npos)
         {
-            rawOutput += buffer;
-        }
-        CQ_PCLOSE(pipe);
-
-        // Extract HTTP status code from the last line (added by -w "\n%{http_code}")
-        size_t lastNewline = rawOutput.rfind('\n');
-        if (lastNewline != std::string::npos && lastNewline + 1 < rawOutput.size())
-        {
-            std::string codeStr = rawOutput.substr(lastNewline + 1);
-            // Trim whitespace/newlines
-            codeStr.erase(codeStr.find_last_not_of(" \n\r\t") + 1);
-            try {
-                response.Status = std::stoi(codeStr);
-            } catch (...) {}
-
-            response.Body = rawOutput.substr(0, lastNewline);
+            try { response.Status = std::stoi(raw.substr(marker + std::strlen(kStatusMarker))); } catch (...) {}
+            size_t end = marker;
+            if (end > 0 && raw[end - 1] == '\n')
+                --end;
+            response.Body = raw.substr(0, end);
         }
         else
-        {
-            response.Body = rawOutput;
-        }
-
+            response.Body = raw;
         return response;
     }
 
@@ -264,75 +270,42 @@ namespace Conqueror::Networking {
                                                  std::function<void(const std::string& line)> onLineReceived)
     {
         HttpResponse response;
-        response.Status = 200;
-
-        // Use curl -N (no buffer) and -s (silent) to get real-time stream lines
-        std::string cmd = "curl -N -s -X " + method;
-
-        for (const auto& [key, value] : headers)
-        {
-            std::string val = value;
-            size_t pos = 0;
-            while ((pos = val.find('"', pos)) != std::string::npos) {
-                val.replace(pos, 1, "\\\"");
-                pos += 2;
+        std::string currentLine;
+        std::string fullBody;
+        auto emit = [&](std::string line) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.rfind(kStatusMarker, 0) == 0)
+            {
+                try { response.Status = std::stoi(line.substr(std::strlen(kStatusMarker))); } catch (...) {}
+                return;
             }
-            cmd += " -H \"" + key + ": " + val + "\"";
-        }
-
-        if (!body.empty())
-        {
-            std::string escapedBody = body;
-            size_t pos = 0;
-            while ((pos = escapedBody.find('\'', pos)) != std::string::npos) {
-                escapedBody.replace(pos, 1, "'\\''");
-                pos += 4;
+            fullBody += line;
+            fullBody += '\n';
+            if (onLineReceived)
+                onLineReceived(line);
+        };
+        const bool ok = RunCurl(BuildCurlConfig(url, method, body, headers, true), [&](const char* d, size_t n) {
+            currentLine.append(d, n);
+            size_t nl;
+            while ((nl = currentLine.find('\n')) != std::string::npos)
+            {
+                std::string line = currentLine.substr(0, nl);
+                currentLine.erase(0, nl + 1);
+                emit(std::move(line));
             }
-            cmd += " -d '" + escapedBody + "'";
-        }
-
-        cmd += " '" + url + "'";
-
-        FILE* pipe = CQ_POPEN(cmd.c_str(), "r");
-        if (!pipe)
+        });
+        if (!ok)
         {
             response.Status = 0;
             response.Body = "Failed to run curl binary";
             return response;
         }
-
-        char buffer[1024];
-        std::string currentLine = "";
-        std::string fullBody = "";
-
-        while (fgets(buffer, sizeof(buffer), pipe) != nullptr)
-        {
-            std::string chunk(buffer);
-            fullBody += chunk;
-            currentLine += chunk;
-
-            size_t nlPos;
-            while ((nlPos = currentLine.find('\n')) != std::string::npos)
-            {
-                std::string line = currentLine.substr(0, nlPos);
-                currentLine.erase(0, nlPos + 1);
-
-                if (!line.empty() && line.back() == '\r')
-                    line.pop_back();
-
-                if (onLineReceived)
-                {
-                    onLineReceived(line);
-                }
-            }
-        }
-        CQ_PCLOSE(pipe);
-
-        if (!currentLine.empty() && onLineReceived)
-        {
-            onLineReceived(currentLine);
-        }
-
+        if (!currentLine.empty())
+            emit(currentLine);
+        // Son satırdan önceki boş satır durum kodu işaretinin ayıracıdır
+        if (fullBody.size() >= 2 && fullBody.compare(fullBody.size() - 2, 2, "\n\n") == 0)
+            fullBody.pop_back();
         response.Body = fullBody;
         return response;
     }

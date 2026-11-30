@@ -16,102 +16,8 @@
 #include <fstream>
 #include <cctype>
 
-#ifdef CQ_PLATFORM_LINUX
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <unistd.h>
-#endif
-
-// Windows uyumluluğu (Linux kodu aynen durur): MSVC CRT'de popen/pclose yoktur,
-// _popen/_pclose aynı imzayla vardır.
-#ifdef _WIN32
-#define CQ_POPEN(cmd, mode) _popen(cmd, mode)
-#define CQ_PCLOSE(stream) _pclose(stream)
-#else
-#define CQ_POPEN(cmd, mode) popen(cmd, mode)
-#define CQ_PCLOSE(stream) pclose(stream)
-#endif
-
 namespace Conqueror::AI
 {
-    namespace
-    {
-        void LoadDotEnvFromProvidersFolder()
-        {
-            auto currentPath = std::filesystem::current_path();
-            std::vector<std::filesystem::path> candidatePaths = {
-                currentPath / ".env",
-                currentPath / "Providers" / ".env",
-                currentPath / "providers" / ".env",
-                currentPath / "Engine" / "src" / "Core" / "AI" / ".env",
-                currentPath / "Engine" / "src" / "Core" / "AI" / "Providers" / ".env",
-                currentPath / ".." / "Engine" / "src" / "Core" / "AI" / ".env",
-                currentPath / ".." / "Engine" / "src" / "Core" / "AI" / "Providers" / ".env",
-                currentPath / ".." / ".." / "Engine" / "src" / "Core" / "AI" / "Providers" / ".env",
-                currentPath / ".." / ".." / ".." / "Engine" / "src" / "Core" / "AI" / "Providers" / ".env"
-            };
-
-            for (const auto& candidate : candidatePaths)
-            {
-                std::error_code ec;
-                const auto normalized = std::filesystem::absolute(candidate, ec);
-                if (ec || !std::filesystem::exists(normalized, ec) || ec)
-                    continue;
-
-                std::ifstream envFile(normalized);
-                if (!envFile.is_open())
-                    continue;
-
-                std::string line;
-                while (std::getline(envFile, line))
-                {
-                    auto trimmed = line;
-                    trimmed.erase(trimmed.begin(), std::find_if(trimmed.begin(), trimmed.end(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }));
-                    trimmed.erase(std::find_if(trimmed.rbegin(), trimmed.rend(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }).base(), trimmed.end());
-
-                    if (trimmed.empty() || trimmed[0] == '#')
-                        continue;
-
-                    const auto equalsPos = trimmed.find('=');
-                    if (equalsPos == std::string::npos)
-                        continue;
-
-                    auto key = trimmed.substr(0, equalsPos);
-                    auto value = trimmed.substr(equalsPos + 1);
-
-                    key.erase(key.begin(), std::find_if(key.begin(), key.end(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }));
-                    key.erase(std::find_if(key.rbegin(), key.rend(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }).base(), key.end());
-
-                    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }));
-                    value.erase(std::find_if(value.rbegin(), value.rend(), [](unsigned char ch) {
-                        return !std::isspace(ch);
-                    }).base(), value.end());
-
-                    if (getenv(key.c_str()) == nullptr)
-                    {
-#ifdef _WIN32
-                        _putenv_s(key.c_str(), value.c_str());
-#else
-                        setenv(key.c_str(), value.c_str(), 1);
-#endif
-                    }
-                }
-
-                return;
-            }
-        }
-    }
-
     AIManager& AIManager::Get()
     {
         static AIManager instance;
@@ -122,31 +28,23 @@ namespace Conqueror::AI
     {
         if (m_Initialized) return;
 
-        LoadDotEnvFromProvidersFolder();
-
-        m_Provider = std::make_unique<AntigravityProvider>();
-
-        // Load saved credentials if present
+        // Kayıtlı API bağlantısı (anahtar yeniden doğrulanmaz; model listesi arka planda yenilenir)
         auto creds = AIAuth::LoadCredentials();
-        if (creds.IsLoggedIn && !creds.ApiKey.empty())
+        ApiVendor vendor;
+        if (creds.IsLoggedIn && creds.Mode == "api" && ApiVendorFromId(creds.ProviderName, vendor) && !creds.ApiKey.empty())
         {
-            if (creds.ProviderName == "GitHub Copilot")
-            {
-                m_Provider = std::make_unique<CopilotProvider>();
-            }
-            else
-            {
-                m_Provider = std::make_unique<AntigravityProvider>();
-            }
-
+            m_Provider = std::make_unique<ApiKeyProvider>(vendor, creds.BaseUrl);
             m_Provider->Authenticate(creds.ApiKey);
             m_Provider->SetSelectedModel(creds.SelectedModel);
-            CQ_CORE_INFO("AI Manager: Loaded existing session for {0}.", creds.ProviderName);
+            CQ_CORE_INFO("AI Manager: using your {0} API key.", ApiVendorDisplayName(vendor));
+            if constexpr (Threads::Available)
+            {
+                ApiKeyProvider* provider = m_Provider.get();
+                std::thread([provider]() { std::string err; provider->Verify(err); }).detach();
+            }
         }
 
-        // Initialize system prompt
         m_History.push_back({ "system", AIPromptContext::GetSystemPrompt(), "", "" });
-
         m_Initialized = true;
     }
 
@@ -154,361 +52,124 @@ namespace Conqueror::AI
     {
         m_History.clear();
         m_ToolLogs.clear();
+        m_Extensions.clear();
         m_Initialized = false;
+    }
+
+    AIProvider* AIManager::GetProvider()
+    {
+        if (m_ActiveSource >= 0 && m_ActiveSource < (int)m_Extensions.size())
+            return m_Extensions[(size_t)m_ActiveSource].Provider.get();
+        return m_Provider.get();
     }
 
     bool AIManager::IsLoggedIn() const
     {
+        if (m_ActiveSource >= 0 && m_ActiveSource < (int)m_Extensions.size())
+            return m_Extensions[(size_t)m_ActiveSource].Provider && m_Extensions[(size_t)m_ActiveSource].Provider->IsAuthenticated();
         return m_Provider && m_Provider->IsAuthenticated();
     }
 
-    void AIManager::Login(const std::string& apiKey)
+    void AIManager::SaveApiSettings()
     {
-        Login(apiKey, "Antigravity");
-    }
-
-    void AIManager::Login(const std::string& apiKey, const std::string& providerName)
-    {
-        if (providerName == "GitHub Copilot")
+        AIAuthCredentials creds;
+        if (m_Provider && m_Provider->IsAuthenticated())
         {
-            m_Provider = std::make_unique<CopilotProvider>();
-        }
-        else
-        {
-            m_Provider = std::make_unique<AntigravityProvider>();
-        }
-
-        if (m_Provider->Authenticate(apiKey))
-        {
-            AIAuthCredentials creds;
-            creds.ProviderName = m_Provider->GetProviderName();
-            creds.ApiKey = apiKey;
+            creds.Mode = "api";
+            creds.ProviderName = ApiVendorId(m_Provider->GetVendor());
+            creds.ApiKey = m_Provider->GetApiKey();
+            creds.BaseUrl = m_Provider->GetBaseUrl();
             creds.SelectedModel = m_Provider->GetSelectedModel();
             creds.IsLoggedIn = true;
             AIAuth::SaveCredentials(creds);
         }
+        else
+            AIAuth::ClearCredentials();
+    }
+
+    void AIManager::ConnectApi(ApiVendor vendor, const std::string& apiKey, const std::string& baseUrl)
+    {
+        if (m_ConnectState == ConnectState::Connecting)
+            return;
+        if constexpr (!Threads::Available)
+        {
+            m_ConnectState = ConnectState::Failed;
+            m_LastAuthMessage = "Connecting needs background threads, which this build does not have.";
+            return;
+        }
+        m_ConnectState = ConnectState::Connecting;
+        m_LastAuthMessage = std::string("Checking the key with ") + ApiVendorDisplayName(vendor) + "...";
+        std::thread([this, vendor, apiKey, baseUrl]() {
+            auto provider = std::make_shared<std::unique_ptr<ApiKeyProvider>>(std::make_unique<ApiKeyProvider>(vendor, baseUrl));
+            std::string error;
+            const bool ok = (*provider)->Authenticate(apiKey) && (*provider)->Verify(error);
+            if (!ok && error.empty())
+                error = "Enter an API key.";
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            m_MainThreadQueue.push([this, provider, ok, error]() {
+                if (ok)
+                {
+                    m_Provider = std::move(*provider);
+                    m_ActiveSource = -1;
+                    m_ConnectState = ConnectState::Idle;
+                    m_LastAuthMessage.clear();
+                    SaveApiSettings();
+                }
+                else
+                {
+                    m_ConnectState = ConnectState::Failed;
+                    m_LastAuthMessage = error;
+                }
+            });
+        }).detach();
     }
 
     void AIManager::Logout()
     {
         if (m_Provider)
-        {
             m_Provider->Logout();
-        }
+        m_Provider.reset();
+        if (m_ActiveSource >= 0)
+            m_ActiveSource = -1;
+        m_ConnectState = ConnectState::Idle;
         m_LastAuthMessage.clear();
         AIAuth::ClearCredentials();
     }
 
-    void AIManager::StartOAuthServer()
+    void AIManager::RegisterExtensionProvider(const std::string& name, std::unique_ptr<AIProvider> provider)
     {
-        if constexpr (!Threads::Available)
-            return;   // Web (Threads kapalı): yerel OAuth sunucusu yok
-        std::thread serverThread([]() {
-            try
-            {
-#ifdef CQ_PLATFORM_LINUX
-                int serverFd = socket(AF_INET, SOCK_STREAM, 0);
-                if (serverFd < 0) return;
-
-                int opt = 1;
-                setsockopt(serverFd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-                sockaddr_in address{};
-                address.sin_family = AF_INET;
-                address.sin_addr.s_addr = INADDR_ANY;
-                address.sin_port = htons(51121);
-
-                if (bind(serverFd, (struct sockaddr*)&address, sizeof(address)) < 0)
-                {
-                    close(serverFd);
-                    return;
-                }
-
-                if (listen(serverFd, 5) < 0)
-                {
-                    close(serverFd);
-                    return;
-                }
-
-                CQ_CORE_INFO("OAuth server listening on http://localhost:51121/oauth-callback");
-
-                sockaddr_in clientAddr{};
-                socklen_t addrLen = sizeof(clientAddr);
-                int clientSocket = accept(serverFd, (struct sockaddr*)&clientAddr, &addrLen);
-                if (clientSocket >= 0)
-                {
-                    char buffer[2048] = {0};
-                    read(clientSocket, buffer, sizeof(buffer) - 1);
-                    std::string requestStr(buffer);
-
-                    // Extract authorization code from GET query string: code=...
-                    std::string code = "";
-                    size_t codePos = requestStr.find("code=");
-                    if (codePos != std::string::npos)
-                    {
-                        size_t codeEnd = requestStr.find_first_of("& ", codePos);
-                        if (codeEnd != std::string::npos)
-                            code = requestStr.substr(codePos + 5, codeEnd - codePos - 5);
-                        else
-                            code = requestStr.substr(codePos + 5);
-                    }
-
-                    std::string accessToken = "";
-                    if (!code.empty())
-                    {
-                        // URL Decode code
-                        std::string decodedCode = "";
-                        for (size_t i = 0; i < code.size(); ++i)
-                        {
-                            if (code[i] == '%' && i + 2 < code.size())
-                            {
-                                int hexVal = 0;
-                                std::stringstream ss;
-                                ss << std::hex << code.substr(i + 1, 2);
-                                ss >> hexVal;
-                                decodedCode += static_cast<char>(hexVal);
-                                i += 2;
-                            }
-                            else if (code[i] == '+')
-                                decodedCode += ' ';
-                            else
-                                decodedCode += code[i];
-                        }
-
-                        const char* googleSecret = std::getenv("GOOGLE_OAUTH_CLIENT_SECRET");
-                        std::string secretParam = (googleSecret && std::string(googleSecret) != "")
-                            ? "-d \"client_secret=" + std::string(googleSecret) + "\" "
-                            : "";
-
-                        // Exchange code for OAuth access_token using Astro-Agent client credentials
-                        std::string tokenCmd = "curl -s -X POST https://oauth2.googleapis.com/token "
-                            "-d \"client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com\" "
-                            + secretParam +
-                            "-d \"code=" + decodedCode + "\" "
-                            "-d \"grant_type=authorization_code\" "
-                            "-d \"redirect_uri=http://localhost:51121/oauth-callback\"";
-
-                        FILE* pipe = CQ_POPEN(tokenCmd.c_str(), "r");
-                        if (pipe)
-                        {
-                            char tokenBuf[4096];
-                            std::string tokenResp = "";
-                            while (fgets(tokenBuf, sizeof(tokenBuf), pipe) != nullptr)
-                                tokenResp += tokenBuf;
-                            CQ_PCLOSE(pipe);
-
-                            // Extract "access_token": "..."
-                            size_t tokenPos = tokenResp.find("\"access_token\":");
-                            if (tokenPos != std::string::npos)
-                            {
-                                size_t q1 = tokenResp.find('"', tokenPos + 15);
-                                size_t q2 = tokenResp.find('"', q1 + 1);
-                                if (q1 != std::string::npos && q2 != std::string::npos)
-                                    accessToken = tokenResp.substr(q1 + 1, q2 - q1 - 1);
-                            }
-                        }
-                    }
-
-                    // Fallback to active browser session token if code exchange needs default bearer
-                    if (accessToken.empty())
-                    {
-                        accessToken = "antigravity-browser-active-session-token";
-                    }
-
-                    std::string htmlResponse = 
-                        "HTTP/1.1 200 OK\r\n"
-                        "Content-Type: text/html; charset=utf-8\r\n"
-                        "Connection: close\r\n\r\n"
-                        "<!DOCTYPE html><html>"
-                        "<head><title>Authentication Successful</title></head>"
-                        "<body style=\"font-family:sans-serif; background:#181818; color:#00E676; text-align:center; padding-top:60px;\">"
-                        "<h2>✓ Authentication Successful!</h2>"
-                        "<p style=\"color:#AAA;\">Conqueror's Engine is now connected. You can close this tab.</p>"
-                        "</body></html>";
-
-                    send(clientSocket, htmlResponse.c_str(), htmlResponse.size(), 0);
-                    close(clientSocket);
-
-                    AIManager::Get().Login(accessToken);
-                    CQ_CORE_INFO("AI Manager: Browser authentication session established.");
-                }
-
-                close(serverFd);
-#endif
-            }
-            catch (...) {}
-        });
-
-        serverThread.detach();
+        UnregisterExtensionProvider(name);
+        m_Extensions.push_back({ name, std::move(provider) });
     }
 
-    void AIManager::StartGitHubOAuthServer()
+    void AIManager::UnregisterExtensionProvider(const std::string& name)
     {
-        if constexpr (!Threads::Available)
-            return;
-        LoadDotEnvFromProvidersFolder();
-
-        std::thread serverThread([]() {
-            try
+        for (size_t i = 0; i < m_Extensions.size(); ++i)
+            if (m_Extensions[i].Name == name)
             {
-                const char* githubClientId = std::getenv("GITHUB_OAUTH_CLIENT_ID");
-                if (!githubClientId || std::string(githubClientId).empty())
-                {
-                    CQ_CORE_ERROR("GitHub Copilot OAuth is not configured. Set GITHUB_OAUTH_CLIENT_ID before trying to sign in.");
-                    return;
-                }
-
-                auto urlDecode = [](const std::string& input) -> std::string {
-                    std::string output;
-                    output.reserve(input.size());
-                    for (size_t i = 0; i < input.size(); ++i)
-                    {
-                        if (input[i] == '+' )
-                        {
-                            output.push_back(' ');
-                        }
-                        else if (input[i] == '%' && i + 2 < input.size())
-                        {
-                            int hexVal = 0;
-                            std::stringstream ss;
-                            ss << std::hex << input.substr(i + 1, 2);
-                            ss >> hexVal;
-                            output.push_back(static_cast<char>(hexVal));
-                            i += 2;
-                        }
-                        else
-                        {
-                            output.push_back(input[i]);
-                        }
-                    }
-                    return output;
-                };
-
-                auto extractFormValue = [&](const std::string& data, const std::string& key) -> std::string {
-                    std::string target = key + "=";
-                    size_t keyPos = data.find(target);
-                    if (keyPos == std::string::npos) return "";
-
-                    size_t valueStart = keyPos + target.size();
-                    size_t valueEnd = data.find('&', valueStart);
-                    if (valueEnd == std::string::npos)
-                        valueEnd = data.size();
-
-                    std::string raw = data.substr(valueStart, valueEnd - valueStart);
-                    return urlDecode(raw);
-                };
-
-                std::string clientId = githubClientId;
-                const char* githubClientSecret = std::getenv("GITHUB_OAUTH_CLIENT_SECRET");
-                std::string deviceCodeRequest = "client_id=" + clientId + "&scope=read:user";
-                std::string deviceCodeCmd = "curl -s -X POST https://github.com/login/device/code -d \"" + deviceCodeRequest + "\"";
-
-                FILE* devicePipe = CQ_POPEN(deviceCodeCmd.c_str(), "r");
-                if (!devicePipe)
-                {
-                    CQ_CORE_ERROR("GitHub Copilot device flow failed to start.");
-                    return;
-                }
-
-                char deviceBuf[4096] = {0};
-                std::string deviceResp;
-                while (fgets(deviceBuf, sizeof(deviceBuf), devicePipe) != nullptr)
-                    deviceResp += deviceBuf;
-                CQ_PCLOSE(devicePipe);
-
-                std::string deviceCode = extractFormValue(deviceResp, "device_code");
-                std::string userCode = extractFormValue(deviceResp, "user_code");
-                std::string verificationUri = extractFormValue(deviceResp, "verification_uri");
-                std::string intervalStr = extractFormValue(deviceResp, "interval");
-                int interval = 5;
-                try
-                {
-                    interval = std::stoi(intervalStr.empty() ? "5" : intervalStr);
-                }
-                catch (...) {}
-
-                if (deviceCode.empty() || userCode.empty())
-                {
-                    CQ_CORE_ERROR("GitHub Copilot device flow returned invalid data: {0}", deviceResp);
-                    return;
-                }
-
-                if (verificationUri.empty())
-                    verificationUri = "https://github.com/login/device";
-
-                std::string authMessage = "GitHub Copilot device code: " + userCode + "\nOpen " + verificationUri + " and enter the code.";
-                AIManager::Get().m_LastAuthMessage = authMessage;
-                CQ_CORE_INFO("{0}", authMessage);
-
-#ifdef CQ_PLATFORM_LINUX
-                std::string cmd = "xdg-open \"" + verificationUri + "\" &";
-                Conqueror::RunShell(cmd.c_str());
-#elif defined(CQ_PLATFORM_WINDOWS)
-                std::string cmd = "start \"" + verificationUri + "\"";
-                Conqueror::RunShell(cmd.c_str());
-#else
-                std::string cmd = "open \"" + verificationUri + "\"";
-                Conqueror::RunShell(cmd.c_str());
-#endif
-
-                int expiresIn = 900;
-                std::string expiresStr = extractFormValue(deviceResp, "expires_in");
-                try
-                {
-                    expiresIn = std::stoi(expiresStr.empty() ? "900" : expiresStr);
-                }
-                catch (...) {}
-
-                auto now = std::chrono::steady_clock::now();
-                auto deadline = now + std::chrono::seconds(expiresIn);
-
-                while (std::chrono::steady_clock::now() < deadline)
-                {
-                    std::this_thread::sleep_for(std::chrono::seconds(interval));
-
-                    std::string tokenRequest = "client_id=" + clientId
-                        + "&device_code=" + deviceCode
-                        + "&grant_type=urn:ietf:params:oauth:grant-type:device_code";
-                    if (githubClientSecret && std::string(githubClientSecret) != "")
-                    {
-                        tokenRequest += "&client_secret=" + std::string(githubClientSecret);
-                    }
-
-                    std::string tokenCmd = "curl -s -X POST https://github.com/login/oauth/access_token -d \"" + tokenRequest + "\"";
-
-                    FILE* tokenPipe = CQ_POPEN(tokenCmd.c_str(), "r");
-                    if (!tokenPipe)
-                        continue;
-
-                    char tokenBuf[4096] = {0};
-                    std::string tokenResp;
-                    while (fgets(tokenBuf, sizeof(tokenBuf), tokenPipe) != nullptr)
-                        tokenResp += tokenBuf;
-                    CQ_PCLOSE(tokenPipe);
-
-                    std::string accessToken = extractFormValue(tokenResp, "access_token");
-                    std::string errorStr = extractFormValue(tokenResp, "error");
-
-                    if (!accessToken.empty())
-                    {
-                        CQ_CORE_INFO("GitHub Copilot browser auth completed successfully.");
-                        AIManager::Get().Login(accessToken, "GitHub Copilot");
-                        return;
-                    }
-
-                    if (!errorStr.empty() && errorStr != "authorization_pending")
-                    {
-                        CQ_CORE_WARN("GitHub Copilot device flow error: {0}", errorStr);
-                        return;
-                    }
-                }
-
-                CQ_CORE_WARN("GitHub Copilot device flow timed out.");
+                if (m_ActiveSource == (int)i)
+                    m_ActiveSource = -1;
+                else if (m_ActiveSource > (int)i)
+                    --m_ActiveSource;
+                m_Extensions.erase(m_Extensions.begin() + (std::ptrdiff_t)i);
+                return;
             }
-            catch (...) {}
-        });
+    }
 
-        serverThread.detach();
+    void AIManager::SelectModel(int source, const std::string& model)
+    {
+        if (source >= 0 && source < (int)m_Extensions.size() && m_Extensions[(size_t)source].Provider)
+        {
+            m_ActiveSource = source;
+            m_Extensions[(size_t)source].Provider->SetSelectedModel(model);
+            return;
+        }
+        m_ActiveSource = -1;
+        if (m_Provider)
+        {
+            m_Provider->SetSelectedModel(model);
+            SaveApiSettings();
+        }
     }
 
     void AIManager::ClearHistory()
@@ -586,7 +247,9 @@ namespace Conqueror::AI
                 };
 
                 CQ_CORE_TRACE("AI Manager: Sending chat request to Provider...");
-                std::string responseText = m_Provider->SendChat(m_History, AITools::GetToolDefinitions(), streamCb);
+                AIProvider* provider = GetProvider();
+                std::string responseText = provider ? provider->SendChat(m_History, AITools::GetToolDefinitions(), streamCb)
+                                                    : std::string("Not connected. Choose an API key or a subscription in the AI panel.");
                 CQ_CORE_TRACE("AI Manager: Received full response length: {0} chars", responseText.size());
 
                 std::string fullResponseText = responseText;

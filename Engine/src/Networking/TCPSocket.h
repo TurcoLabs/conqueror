@@ -20,7 +20,10 @@ namespace Conqueror
 
         // ── Server ──
         /// Bind and listen on a port
-        bool Listen(uint16_t port, int backlog = 16);
+        // loopbackOnly: yalnız bu makineden bağlantı (127.0.0.1; editörün MCP sunucusu gibi yerel hizmetler)
+        bool Listen(uint16_t port, int backlog = 16, bool loopbackOnly = false);
+        static void CloseFd(int fd);
+        static void SetReceiveTimeout(int fd, int milliseconds);
         /// Accept a new client connection. Returns the client socket fd, or -1.
         int  Accept();
 

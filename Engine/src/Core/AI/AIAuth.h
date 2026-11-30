@@ -8,9 +8,11 @@ namespace Conqueror::AI
 {
     struct AIAuthCredentials
     {
-        std::string ProviderName = "Antigravity";
+        std::string Mode;               // "api": kullanıcının kendi API anahtarı (267); "subscription" ileride
+        std::string ProviderName;       // API sağlayıcısının kimliği (anthropic, openai, gemini, openai-compatible)
         std::string ApiKey;
-        std::string SelectedModel = "gemini-3.1-pro-low";
+        std::string BaseUrl;            // OpenAI uyumlu uç nokta
+        std::string SelectedModel;
         bool IsLoggedIn = false;
     };
 

@@ -42,6 +42,7 @@ namespace Conqueror::Editor
             std::vector<Panel> Panels;
             bool HasUpdate = false;
             std::vector<std::string> Messages;   // EditorNotify geçmişi (son 32)
+            std::vector<std::string> AIProviders;   // addon'un AI paneline eklediği sağlayıcılar (kaldırılınca silinir)
         };
 
         // EditorLayer tarafından bağlanan editör işlevleri

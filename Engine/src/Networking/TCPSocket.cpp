@@ -19,6 +19,7 @@
     #include <netdb.h>
     #include <unistd.h>
     #include <fcntl.h>
+    #include <sys/time.h>
     #ifndef MSG_NOSIGNAL
         #define MSG_NOSIGNAL 0
     #endif
@@ -110,7 +111,26 @@ namespace Conqueror
         Close();
     }
 
-    bool TCPSocket::Listen(uint16_t port, int backlog)
+    void TCPSocket::CloseFd(int fd)
+    {
+        if (fd >= 0)
+            CloseSocketFd(fd);
+    }
+
+    void TCPSocket::SetReceiveTimeout(int fd, int milliseconds)
+    {
+        if (fd < 0)
+            return;
+#ifdef _WIN32
+        DWORD timeout = (DWORD)milliseconds;
+        setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+        timeval timeout{ milliseconds / 1000, (milliseconds % 1000) * 1000 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
+    }
+
+    bool TCPSocket::Listen(uint16_t port, int backlog, bool loopbackOnly)
     {
 #ifdef _WIN32
         if (!EnsureWSAInitialized())
@@ -140,7 +160,7 @@ namespace Conqueror
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = INADDR_ANY;
+        addr.sin_addr.s_addr = loopbackOnly ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
         addr.sin_port = htons(port);
 
         if (bind(m_Socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0)

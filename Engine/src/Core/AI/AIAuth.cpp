@@ -1,6 +1,7 @@
 #include "AIAuth.h"
 #include "Core/Logging/Log.h"
 #include "Core/Utils/Platform.h"
+#include "AIJson.h"
 #include <fstream>
 #include <sstream>
 #include <cstdlib>
@@ -24,17 +25,22 @@ namespace Conqueror::AI
         try
         {
             auto path = GetAuthFilePath();
-            std::ofstream file(path);
+            std::ofstream file(path, std::ios::trunc);
             if (!file.is_open()) return;
-
+            // Anahtar yalnız kullanıcının okuyabileceği dosyada (0600); içerik yazılmadan önce izin daraltılır
+            std::error_code ec;
+            std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                         std::filesystem::perm_options::replace, ec);
             file << "{\n";
-            file << "  \"provider\": \"" << creds.ProviderName << "\",\n";
-            file << "  \"apiKey\": \"" << creds.ApiKey << "\",\n";
-            file << "  \"selectedModel\": \"" << creds.SelectedModel << "\",\n";
+            file << "  \"mode\": " << Json::Quote(creds.Mode) << ",\n";
+            file << "  \"provider\": " << Json::Quote(creds.ProviderName) << ",\n";
+            file << "  \"apiKey\": " << Json::Quote(creds.ApiKey) << ",\n";
+            file << "  \"baseUrl\": " << Json::Quote(creds.BaseUrl) << ",\n";
+            file << "  \"selectedModel\": " << Json::Quote(creds.SelectedModel) << ",\n";
             file << "  \"isLoggedIn\": " << (creds.IsLoggedIn ? "true" : "false") << "\n";
             file << "}\n";
             file.close();
-            CQ_CORE_INFO("AI credentials saved to {0}", path.string());
+            CQ_CORE_INFO("AI settings saved to {0}", path.string());
         }
         catch (const std::exception& e)
         {
@@ -49,46 +55,20 @@ namespace Conqueror::AI
         {
             auto path = GetAuthFilePath();
             if (!std::filesystem::exists(path)) return creds;
-
             std::ifstream file(path);
             if (!file.is_open()) return creds;
-
-            std::string line;
-            while (std::getline(file, line))
-            {
-                if (line.find("\"provider\":") != std::string::npos)
-                {
-                    size_t first = line.find('"', line.find(':'));
-                    size_t last = line.rfind('"');
-                    if (first != std::string::npos && last != std::string::npos && last > first)
-                    {
-                        creds.ProviderName = line.substr(first + 1, last - first - 1);
-                    }
-                }
-                else if (line.find("\"apiKey\":") != std::string::npos)
-                {
-                    size_t first = line.find('"', line.find(':'));
-                    size_t last = line.rfind('"');
-                    if (first != std::string::npos && last != std::string::npos && last > first)
-                    {
-                        creds.ApiKey = line.substr(first + 1, last - first - 1);
-                    }
-                }
-                else if (line.find("\"selectedModel\":") != std::string::npos)
-                {
-                    size_t first = line.find('"', line.find(':'));
-                    size_t last = line.rfind('"');
-                    if (first != std::string::npos && last != std::string::npos && last > first)
-                    {
-                        creds.SelectedModel = line.substr(first + 1, last - first - 1);
-                    }
-                }
-                else if (line.find("\"isLoggedIn\": true") != std::string::npos)
-                {
-                    creds.IsLoggedIn = true;
-                }
-            }
-            file.close();
+            std::stringstream ss;
+            ss << file.rdbuf();
+            JsonValue v;
+            if (!Json::Parse(ss.str(), v) || !v.IsObject())
+                return creds;
+            creds.Mode = v.GetString("mode");
+            creds.ProviderName = v.GetString("provider");
+            creds.ApiKey = v.GetString("apiKey");
+            creds.BaseUrl = v.GetString("baseUrl");
+            creds.SelectedModel = v.GetString("selectedModel");
+            const JsonValue* logged = v.Get("isLoggedIn");
+            creds.IsLoggedIn = logged && logged->Kind == JsonValue::Type::Bool && logged->Bool;
         }
         catch (const std::exception& e)
         {

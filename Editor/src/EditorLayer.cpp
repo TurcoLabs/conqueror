@@ -109,6 +109,11 @@
 #include "Core/KeyCodes.h"
 #include "Core/Serialization/SceneSerializer.h"
 #include "Core/AI/AIManager.h"
+#include "Core/AI/MCPServer.h"
+#include "Core/AI/Providers/ApiKeyProvider.h"
+#include "Core/AI/Providers/ClaudeCodeProvider.h"
+#include "Networking/TCPSocket.h"
+#include <future>
 
 #include <imnodes.h>
 #include "Core/Logging/Log.h"
@@ -712,6 +717,16 @@ namespace Conqueror::Editor
         try
         {
             AI::AIManager::Get().Init();
+            // 267: editörün MCP sunucusu (dış ajanlar için) kullanıcı açtıysa başlar; otomasyon testlerinde açılmaz
+            if (!std::getenv("CQ_AUTOMATION"))
+            {
+                bool mcpOn = false;
+                uint16_t mcpPort = AI::MCPServer::DefaultPort;
+                AI::MCPServer::Get().LoadSettings(mcpOn, mcpPort);
+                std::string mcpError;
+                if (mcpOn && !AI::MCPServer::Get().Start(mcpPort, mcpError))
+                    CQ_CORE_WARN("MCP server: {0}", mcpError);
+            }
             m_AIPanel = std::make_unique<AIPanel>();
             m_AIPanel->SetContext(m_ActiveScene);
             m_StatsPanel = std::make_unique<StatsPanel>();
@@ -1067,6 +1082,7 @@ namespace Conqueror::Editor
         // Paneller yok edilmeden önce log geri çağrısını kaldır (kilitli; sonrasında
         // arka plan log thread'i LogPanel'e erişemez)
         Log::SetConsoleCallback(nullptr);
+        AI::MCPServer::Get().Stop();
         AI::AIManager::Get().Shutdown();
         // Addon VM'leri paylaşılan CQS yığınını kullanır: statik yıkım sırasından önce kapat
         AddonHost::Get().UnloadAll();
@@ -1370,6 +1386,8 @@ namespace Conqueror::Editor
             }
         }
         AI::AIManager::Get().Update();
+        // Dış ajanların (MCP) araç çağrıları ana iş parçacığında, etkin sahnede çalışır
+        AI::MCPServer::Get().Pump(m_ActiveScene.get());
 
         auto& editorState = EditorState::Get();
 
@@ -7576,24 +7594,6 @@ namespace Conqueror::Editor
                 if (a[k] == "diff") diffLimit = std::max(1, std::atoi(a[k + 1].c_str()));
                 else if (a[k] == "max") limit = std::atol(a[k + 1].c_str());
             }
-            std::vector<unsigned char> prev;
-            int pw = 0, ph = 0;
-            long worst = 0, total = 0;
-            int worstFrame = -1, pairs = 0;
-            for (int f = first; f <= last; ++f)
-            {
-                int w = 0, h = 0, n = 0;
-                unsigned char* d = stbi_load(framePath(f).c_str(), &w, &h, &n, 1);
-                if (!d)
-                {
-                    prev.clear();
-                    continue;
-                }
-                std::vector<unsigned char> cur(d, d + (size_t)w * h);
-                stbi_image_free(d);
-                if (!prev.empty() && w == pw && h == ph)
-                {
-                    long count = 0;
             // <prefix> bir klasörse record_start'ın (png) en yeni Recording_* alt klasöründeki frame_NNNNNN.png kareleri okunur: kayıt
             // her karede okunur ve screenshot_frames gibi pencereyi değil yalnız Game görünümünü yazar (347: geçiş bozukluğu testi)
             std::string recordingDir;
@@ -7615,6 +7615,24 @@ namespace Conqueror::Editor
                 std::snprintf(name, sizeof(name), "frame_%06d.png", f);
                 return (std::filesystem::path(recordingDir) / name).string();
             };
+            std::vector<unsigned char> prev;
+            int pw = 0, ph = 0;
+            long worst = 0, total = 0;
+            int worstFrame = -1, pairs = 0;
+            for (int f = first; f <= last; ++f)
+            {
+                int w = 0, h = 0, n = 0;
+                unsigned char* d = stbi_load(framePath(f).c_str(), &w, &h, &n, 1);
+                if (!d)
+                {
+                    prev.clear();
+                    continue;
+                }
+                std::vector<unsigned char> cur(d, d + (size_t)w * h);
+                stbi_image_free(d);
+                if (!prev.empty() && w == pw && h == ph)
+                {
+                    long count = 0;
                     for (int y = std::max(y0, 0); y < std::min(y1, h); ++y)
                         for (int x = std::max(x0, 0); x < std::min(x1, w); ++x)
                         {
@@ -10582,6 +10600,197 @@ namespace Conqueror::Editor
         });
         // window_focus <0|1|real> (319): pencere odağını taklit eder (GNOME'un ekran görüntüsü arayüzü PrtSc'de odağı alır; oynarken odak
         // kaybı imleç kilidini bırakır). real: gerçek pencere durumuna döner
+        // ai_provider_selftest (267): kullanıcının kendi API anahtarıyla çalışan sağlayıcıyı (OpenAI uyumlu kip) süreç içinde açılan sahte
+        // bir sunucuya karşı dener: model listesi, akışlı (SSE) yanıt, anahtarın Authorization başlığıyla gitmesi. Kayıtlı AI ayarlarına
+        // dokunmaz (AIManager kullanılmaz)
+        Automation::RegisterCommand("ai_provider_selftest", [](const Args& a, std::string& err) {
+            const uint16_t port = a.size() > 1 ? (uint16_t)std::atoi(a[1].c_str()) : (uint16_t)47898;
+            auto server = std::make_shared<TCPSocket>();
+            if (!server->Listen(port, 4, true)) { err = "mock server port busy"; return false; }
+            auto sawKey = std::make_shared<std::atomic<int>>(0);
+            std::thread([server, sawKey]() {
+                for (int handled = 0; handled < 2;)
+                {
+                    const int fd = server->Accept();
+                    if (fd < 0) continue;
+                    TCPSocket::SetReceiveTimeout(fd, 5000);
+                    std::string req;
+                    uint8_t buf[4096];
+                    size_t need = std::string::npos;
+                    while (true)
+                    {
+                        const int n = server->Receive(buf, sizeof(buf), fd);
+                        if (n <= 0) break;
+                        req.append(reinterpret_cast<const char*>(buf), (size_t)n);
+                        const size_t he = req.find("\r\n\r\n");
+                        if (he != std::string::npos && need == std::string::npos)
+                        {
+                            const size_t cl = req.find("Content-Length: ");
+                            need = he + 4 + (cl != std::string::npos && cl < he ? (size_t)std::atoi(req.c_str() + cl + 16) : 0);
+                        }
+                        if (need != std::string::npos && req.size() >= need) break;
+                    }
+                    if (req.find("Authorization: Bearer test-key-123\r\n") != std::string::npos)
+                        sawKey->fetch_add(1);
+                    std::string body, type = "application/json";
+                    if (req.rfind("GET /v1/models", 0) == 0)
+                        body = R"({"data":[{"id":"mock-chat-1"},{"id":"mock-chat-2"}]})";
+                    else
+                    {
+                        type = "text/event-stream";
+                        body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n"
+                               "data: {\"choices\":[{\"delta\":{\"content\":\"from the \\\"mock\\\" server \\u00e7\"}}]}\n\n"
+                               "data: [DONE]\n\n";
+                    }
+                    const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) +
+                                             "\r\nConnection: close\r\n\r\n" + body;
+                    server->Send(reinterpret_cast<const uint8_t*>(resp.data()), resp.size(), fd);
+                    TCPSocket::CloseFd(fd);
+                    ++handled;
+                }
+                server->Close();
+            }).detach();
+            auto result = std::make_shared<std::future<std::string>>(std::async(std::launch::async, [port]() {
+                AI::ApiKeyProvider provider(AI::ApiVendor::OpenAICompatible, "http://127.0.0.1:" + std::to_string(port) + "/v1");
+                provider.Authenticate("test-key-123");
+                std::string error;
+                if (!provider.Verify(error))
+                    return "verify failed: " + error;
+                const auto models = provider.GetAvailableModels();
+                std::string streamed;
+                std::vector<AI::ChatMessage> msgs = { { "system", "be brief", "", "", "" }, { "user", "hi", "hi", "", "" } };
+                const std::string reply = provider.SendChat(msgs, {}, [&](const std::string& c) { streamed += c; });
+                return "models=" + std::to_string(models.size()) + " selected=" + provider.GetSelectedModel() + " reply=" + reply + " streamed=" + streamed;
+            }));
+            auto frames = std::make_shared<int>(0);
+            Automation::AddFrameCheck("ai provider", 300, [result, frames, sawKey](uint32_t, uint32_t, std::string& e) {
+                ++*frames;
+                if (!result->valid()) return true;
+                if (result->wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+                {
+                    if (*frames >= 300) { e = "provider did not answer"; return false; }
+                    return true;
+                }
+                const std::string r = result->get();
+                Automation::Report("AI provider: " + r + " key_seen=" + std::to_string(sawKey->load()));
+                const std::string want = "reply=Hello from the \"mock\" server \xc3\xa7 streamed=Hello from the \"mock\" server \xc3\xa7";
+                if (r.find("models=2 selected=mock-chat-1 ") != 0 || r.find(want) == std::string::npos || sawKey->load() != 2)
+                {
+                    e = "provider answer is wrong";
+                    return false;
+                }
+                return true;
+            });
+            return true;
+        });
+        // ai_claudecode_selftest <beklenen metin> (267): Claude Code sağlayıcısını PATH'teki claude programıyla çalıştırır (testte sahte bir
+        // claude betiği; gerçek hesap kullanılmaz) ve yanıtı / ikinci turda oturumun sürdürülmesini denetler
+        Automation::RegisterCommand("ai_claudecode_selftest", [](const Args& a, std::string& err) {
+            if (a.size() < 2) { err = "ai_claudecode_selftest <expected text>"; return false; }
+            const std::string expected = a[1];
+            auto result = std::make_shared<std::future<std::string>>(std::async(std::launch::async, []() {
+                AI::ClaudeCodeProvider provider;
+                provider.SetSelectedModel("sonnet");
+                std::string streamed;
+                std::vector<AI::ChatMessage> msgs = { { "system", "ignored", "", "", "" }, { "user", "first question", "", "", "" } };
+                const std::string first = provider.SendChat(msgs, {}, [&](const std::string& c) { streamed += c; });
+                msgs.push_back({ "assistant", first, first, "", "" });
+                msgs.push_back({ "user", "second question", "", "", "" });
+                const std::string second = provider.SendChat(msgs, {}, nullptr);
+                return "first=" + first + " | streamed=" + streamed + " | second=" + second;
+            }));
+            auto frames = std::make_shared<int>(0);
+            Automation::AddFrameCheck("claude code provider", 300, [result, frames, expected](uint32_t, uint32_t, std::string& e) {
+                ++*frames;
+                if (!result->valid()) return true;
+                if (result->wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+                {
+                    if (*frames >= 300) { e = "provider did not answer"; return false; }
+                    return true;
+                }
+                const std::string r = result->get();
+                Automation::Report("Claude Code provider: " + r);
+                if (r.find(expected) == std::string::npos) { e = "unexpected answer"; return false; }
+                return true;
+            });
+            return true;
+        });
+        // mcp_selftest [port] (267): editörün MCP sunucusunu (127.0.0.1) başlatır ve gerçek HTTP istekleriyle dener: initialize,
+        // bildirim (202), tools/list, yanlış jeton (401), yabancı Origin (403), GET (405) ve tools/call list_entities (ana iş parçacığında
+        // etkin sahnede çalışır; yanıt sonraki karelerde beklenir)
+        Automation::RegisterCommand("mcp_selftest", [](const Args& a, std::string& err) {
+            const uint16_t port = a.size() > 1 ? (uint16_t)std::atoi(a[1].c_str()) : (uint16_t)47899;
+            auto& mcp = AI::MCPServer::Get();
+            const bool wasRunning = mcp.IsRunning();
+            std::string startError;
+            if (!wasRunning && !mcp.Start(port, startError)) { err = startError; return false; }
+            const uint16_t usePort = mcp.GetPort();
+            const std::string token = mcp.GetToken();
+            auto request = [usePort](const std::string& method, const std::string& body, const std::string& headers) {
+                std::pair<int, std::string> out{ 0, std::string() };
+                TCPSocket sock;
+                if (!sock.Connect("127.0.0.1", usePort))
+                    return out;
+                std::string req = method + " /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n" +
+                                  headers + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+                sock.Send(reinterpret_cast<const uint8_t*>(req.data()), req.size());
+                std::string resp;
+                uint8_t buf[8192];
+                for (int n; (n = sock.Receive(buf, sizeof(buf))) > 0;)
+                    resp.append(reinterpret_cast<const char*>(buf), (size_t)n);
+                sock.Close();
+                if (resp.rfind("HTTP/1.1 ", 0) == 0)
+                    out.first = std::atoi(resp.c_str() + 9);
+                const size_t bodyAt = resp.find("\r\n\r\n");
+                out.second = bodyAt == std::string::npos ? std::string() : resp.substr(bodyAt + 4);
+                return out;
+            };
+            const std::string auth = "Authorization: Bearer " + token + "\r\n";
+            std::string problems;
+            auto expect = [&](const char* what, const std::pair<int, std::string>& r, int status, const char* needle) {
+                const bool ok = r.first == status && (!needle || r.second.find(needle) != std::string::npos);
+                Automation::Report(std::string("MCP ") + what + ": " + std::to_string(r.first) + (ok ? " ok" : " WRONG") + " " + r.second.substr(0, 160));
+                if (!ok)
+                    problems += std::string(problems.empty() ? "" : ", ") + what;
+            };
+            expect("initialize", request("POST", R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"selftest","version":"1"}}})", auth), 200, "\"protocolVersion\":\"2025-06-18\"");
+            expect("initialized notification", request("POST", R"({"jsonrpc":"2.0","method":"notifications/initialized"})", auth), 202, nullptr);
+            expect("tools/list", request("POST", R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})", auth), 200, "\"name\":\"list_entities\"");
+            expect("wrong token", request("POST", R"({"jsonrpc":"2.0","id":3,"method":"ping"})", "Authorization: Bearer 0000\r\n"), 401, nullptr);
+            expect("foreign origin", request("POST", R"({"jsonrpc":"2.0","id":4,"method":"ping"})", auth + "Origin: https://example.com\r\n"), 403, nullptr);
+            expect("GET", request("GET", "", auth), 405, nullptr);
+            expect("unknown method", request("POST", R"({"jsonrpc":"2.0","id":5,"method":"nope"})", auth), 200, "-32601");
+            if (!problems.empty())
+            {
+                if (!wasRunning) mcp.Stop();
+                err = "MCP self-test failed: " + problems;
+                return false;
+            }
+            auto call = std::make_shared<std::future<std::pair<int, std::string>>>(std::async(std::launch::async, request, std::string("POST"),
+                std::string(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_entities","arguments":{}}})"), auth));
+            auto frames = std::make_shared<int>(0);
+            Automation::AddFrameCheck("mcp tools/call", 240, [call, frames, wasRunning](uint32_t, uint32_t, std::string& e) {
+                ++*frames;
+                if (!call->valid())
+                    return true;
+                if (call->wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+                {
+                    if (*frames >= 240) { e = "tools/call did not return"; return false; }
+                    return true;
+                }
+                const auto r = call->get();
+                if (!wasRunning)
+                    AI::MCPServer::Get().Stop();
+                Automation::Report("MCP tools/call: " + std::to_string(r.first) + " " + r.second.substr(0, 200));
+                if (r.first != 200 || r.second.find("\"content\"") == std::string::npos || r.second.find("\"isError\":false") == std::string::npos)
+                {
+                    e = "tools/call answer is wrong";
+                    return false;
+                }
+                return true;
+            });
+            return true;
+        });
         Automation::RegisterCommand("window_focus", [this](const Args& a, std::string& err) {
             if (a.size() < 2) { err = "window_focus <0|1|real>"; return false; }
             m_FocusOverride = a[1] == "real" ? -1 : (a[1] == "1" ? 1 : 0);

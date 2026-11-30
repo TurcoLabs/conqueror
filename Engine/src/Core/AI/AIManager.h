@@ -3,8 +3,7 @@
 #include "Core/Base/Base.h"
 #include "AIProvider.h"
 #include "AIAuth.h"
-#include "Providers/AntigravityProvider.h"
-#include "Providers/CopilotProvider.h"
+#include "Providers/ApiKeyProvider.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,13 +26,26 @@ namespace Conqueror::AI
         void Init();
         void Shutdown();
 
-        AIProvider* GetProvider() { return m_Provider.get(); }
+        // Etkin sağlayıcı: seçilen eklentinin modeli ya da kullanıcının API anahtarıyla bağlanan sağlayıcı
+        AIProvider* GetProvider();
         bool IsLoggedIn() const;
-        void Login(const std::string& apiKey);
-        void Login(const std::string& apiKey, const std::string& providerName);
+
+        // 267: kullanıcının kendi API anahtarı. Anahtar arka planda sağlayıcının model listesiyle doğrulanır; başarılıysa kaydedilir
+        enum class ConnectState { Idle, Connecting, Failed };
+        void ConnectApi(ApiVendor vendor, const std::string& apiKey, const std::string& baseUrl = "");
+        ConnectState GetConnectState() const { return m_ConnectState; }
+        ApiKeyProvider* GetApiProvider() { return m_Provider.get(); }
         void Logout();
-        void StartOAuthServer();
-        void StartGitHubOAuthServer();
+
+        // Eklentilerin (Claude Code, Antigravity ... indirilebilir eklentiler) sağlayıcıları: yalnız aynı paneldeki model seçicide
+        // ayrı bir grup olarak görünür, ayrı panel açmaz. Ücretlendirme eklentinin kendi hesabındadır
+        struct ExtensionProvider { std::string Name; std::unique_ptr<AIProvider> Provider; };
+        void RegisterExtensionProvider(const std::string& name, std::unique_ptr<AIProvider> provider);
+        void UnregisterExtensionProvider(const std::string& name);
+        const std::vector<ExtensionProvider>& GetExtensionProviders() const { return m_Extensions; }
+        // source -1: API sağlayıcısı, 0..: eklenti sırası
+        void SelectModel(int source, const std::string& model);
+        int GetActiveSource() const { return m_ActiveSource; }
 
         void SendUserMessage(Scene* activeScene, const std::string& message, std::function<void(const std::string& response)> onComplete);
         void Update();
@@ -48,7 +60,12 @@ namespace Conqueror::AI
         AIManager() = default;
         ~AIManager() = default;
 
-        std::unique_ptr<AIProvider> m_Provider;
+        void SaveApiSettings();
+
+        std::unique_ptr<ApiKeyProvider> m_Provider;
+        std::vector<ExtensionProvider> m_Extensions;
+        int m_ActiveSource = -1;
+        ConnectState m_ConnectState = ConnectState::Idle;
         std::vector<ChatMessage> m_History;
         std::vector<std::string> m_ToolLogs;
         std::string m_LastAuthMessage;

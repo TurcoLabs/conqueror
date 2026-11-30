@@ -1,4 +1,7 @@
 #include "AddonHost.h"
+#include "Core/AI/AIManager.h"
+#include "Core/AI/Providers/ClaudeCodeProvider.h"
+#include <algorithm>
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scripting/NativeRegistry.h"
@@ -119,6 +122,8 @@ namespace Conqueror::Editor
                 Call(*inst, "OnUnload");
                 inst->VM->Unpin(inst->PinHandle);
             }
+            for (const auto& name : inst->AIProviders)
+                AI::AIManager::Get().UnregisterExtensionProvider(name);
         }
         m_Instances.clear();
     }
@@ -461,6 +466,15 @@ namespace Conqueror::Editor
             if (s->m_Registry.valid(h)) host->m_Hooks.Focus(Entity{ h, s });
             return Value::MakeNull();
         }, 1);
+        // 267: AI paneline sağlayıcı ekleyen eklentiler (model seçicide eklentinin adıyla ayrı grup). Claude Code: kullanıcının kurulu
+        // claude programı (değiştirilmeden; kendi girişi ve aboneliğiyle)
+        vm->DefineNative("EditorAIRegisterClaudeCode", [self](int, Value*) -> Value {
+            const std::string name = "Claude Code";
+            AI::AIManager::Get().RegisterExtensionProvider(name, std::make_unique<AI::ClaudeCodeProvider>());
+            if (std::find(self->AIProviders.begin(), self->AIProviders.end(), name) == self->AIProviders.end())
+                self->AIProviders.push_back(name);
+            return Value::MakeBool(true);
+        }, 0);
         vm->DefineNative("EditorNotify", [host, self](int argc, Value* args) -> Value {
             host->Notify(*self, Arg(argc, args, 0));
             return Value::MakeNull();
