@@ -234,6 +234,8 @@ namespace Conqueror
 
     PostProcessStack::~PostProcessStack()
     {
+        m_PoolDisabled = true;
+        TrimTargetPools(true);
         DestroyTarget(m_AO);
         DestroyTarget(m_AOFull);
         DestroyTarget(m_AfterPass[0]);
@@ -308,21 +310,98 @@ namespace Conqueror
             s_Current = nullptr;
     }
 
+    namespace
+    {
+        uint32_t TargetBytesPerPixel(uint32_t format)
+        {
+            switch (format)
+            {
+                case GL_R8: return 1;
+                case GL_RG8: case GL_R16F: return 2;
+                case GL_RGBA8: case GL_RG16F: case GL_R32F: case GL_R11F_G11F_B10F: case GL_RGB10_A2: case GL_R32UI: return 4;
+                case GL_RGBA16F: case GL_RG32F: case GL_RGBA16: return 8;
+                case GL_RGBA32F: return 16;
+                default: return 8;
+            }
+        }
+    }
+
+    void PostProcessStack::TrimTargetPools(bool all)
+    {
+        // Havuz sınırı: bir dakikadan uzun kullanılmayan ya da toplamı 384 MB'ı aşan efekt hedefleri (en eskisinden başlayarak) silinir;
+        // en çok 3 sahne hedefi takımı ve 2 kapsam tamponu bekletilir
+        constexpr uint32_t kMaxAge = 3600;
+        constexpr uint64_t kMaxBytes = 384ull << 20;
+        uint64_t bytes = 0;
+        for (const auto& p : m_TargetPool)
+            bytes += p.Bytes;
+        for (size_t i = 0; i < m_TargetPool.size();)
+        {
+            if (all || m_PoolClock - m_TargetPool[i].Clock > kMaxAge || bytes > kMaxBytes)
+            {
+                RenderTarget& rt = m_TargetPool[i].Rt;
+                bytes -= m_TargetPool[i].Bytes;
+                if (rt.Framebuffer) glDeleteFramebuffers(1, &rt.Framebuffer);
+                if (rt.Texture) glDeleteTextures(1, &rt.Texture);
+                m_TargetPool.erase(m_TargetPool.begin() + (std::ptrdiff_t)i);
+            }
+            else
+                ++i;
+        }
+        for (size_t i = 0; i < m_ScenePool.size();)
+        {
+            if (all || m_PoolClock - m_ScenePool[i].Clock > kMaxAge || m_ScenePool.size() > 3)
+                m_ScenePool.erase(m_ScenePool.begin() + (std::ptrdiff_t)i);
+            else
+                ++i;
+        }
+        for (size_t i = 0; i < m_CoveragePool.size();)
+        {
+            if (all || m_PoolClock - m_CoveragePool[i].Clock > kMaxAge || m_CoveragePool.size() > 2)
+            {
+                auto& c = m_CoveragePool[i];
+                if (!c.Rbs.empty()) glDeleteRenderbuffers((GLsizei)c.Rbs.size(), c.Rbs.data());
+                if (c.Fbo) glDeleteFramebuffers(1, &c.Fbo);
+                m_CoveragePool.erase(m_CoveragePool.begin() + (std::ptrdiff_t)i);
+            }
+            else
+                ++i;
+        }
+    }
+
     void PostProcessStack::CreateTarget(RenderTarget& rt, uint32_t width, uint32_t height, uint32_t internalFormat)
     {
         DestroyTarget(rt);
         rt.Width = std::max(width, 1u);
         rt.Height = std::max(height, 1u);
-        glGenTextures(1, &rt.Texture);
-        glBindTexture(GL_TEXTURE_2D, rt.Texture);
-        glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, (GLsizei)rt.Width, (GLsizei)rt.Height);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenFramebuffers(1, &rt.Framebuffer);
-        glBindFramebuffer(GL_FRAMEBUFFER, rt.Framebuffer);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt.Texture, 0);
+        bool reused = false;
+        for (size_t i = 0; i < m_TargetPool.size(); ++i)
+        {
+            const auto& p = m_TargetPool[i];
+            if (p.Rt.Width == rt.Width && p.Rt.Height == rt.Height && p.Format == internalFormat)
+            {
+                rt.Texture = p.Rt.Texture;
+                rt.Framebuffer = p.Rt.Framebuffer;
+                m_TargetPool.erase(m_TargetPool.begin() + (std::ptrdiff_t)i);
+                reused = true;
+                break;
+            }
+        }
+        if (reused)
+            glBindFramebuffer(GL_FRAMEBUFFER, rt.Framebuffer);
+        else
+        {
+            glGenTextures(1, &rt.Texture);
+            glBindTexture(GL_TEXTURE_2D, rt.Texture);
+            glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, (GLsizei)rt.Width, (GLsizei)rt.Height);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glGenFramebuffers(1, &rt.Framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, rt.Framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt.Texture, 0);
+        }
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             CQ_CORE_ERROR("PostProcess: incomplete render target {0}x{1}", rt.Width, rt.Height);
         else
@@ -347,6 +426,15 @@ namespace Conqueror
 
     void PostProcessStack::DestroyTarget(RenderTarget& rt)
     {
+        if (!m_PoolDisabled && rt.Texture && rt.Framebuffer)
+        {
+            GLint fmt = 0;
+            glGetTextureLevelParameteriv(rt.Texture, 0, GL_TEXTURE_INTERNAL_FORMAT, &fmt);
+            const uint64_t bytes = (uint64_t)rt.Width * rt.Height * TargetBytesPerPixel((uint32_t)fmt);
+            m_TargetPool.push_back({ rt, (uint32_t)fmt, bytes, m_PoolClock });
+            rt = RenderTarget{};
+            return;
+        }
         if (rt.Framebuffer) glDeleteFramebuffers(1, &rt.Framebuffer);
         if (rt.Texture) glDeleteTextures(1, &rt.Texture);
         rt = RenderTarget{};
@@ -414,14 +502,39 @@ namespace Conqueror
         else
             spec.Attachments = { FramebufferTextureFormat::RGBA16F, FramebufferTextureFormat::Depth };
         spec.Samples = samples;
-        m_SceneFramebuffer = Framebuffer::Create(spec);
-
+        // 347 / 350 / 346: hedefler silinip yenisi ayrılınca AMD Polaris (radeonsi, Mesa 25.3) ilk saniyede bazı karelerde sahnenin
+        // nesnelerini (piramit, duvarlar, merdiven; gölgeleri kalıyor) ya da ekran karolarını çizmiyordu. Sürücü silinen tamponları
+        // ~0,5 s içinde yeni ayrımlara veriyor; FSR AA + NIS <-> EQAA gibi sık değişimde (iç çözünürlük de değişir) bozukluk sıklaşıyor,
+        // aralıklar uzayınca azalıyordu. Eski takım havuzda bekletilir, geri dönülünce aynısı kullanılır: hiç yeni ayrım yapılmaz
+        m_ScenePool.push_back({ m_SceneFramebuffer, m_ResolvedFramebuffer, m_PoolClock });
+        m_SceneFramebuffer.reset();
         m_ResolvedFramebuffer.reset();
-        if (samples > 1)
+        auto sameSpec = [](const FramebufferSpecification& a, const FramebufferSpecification& b) {
+            if (a.Width != b.Width || a.Height != b.Height || a.Samples != b.Samples || a.Attachments.Attachments.size() != b.Attachments.Attachments.size())
+                return false;
+            for (size_t k = 0; k < a.Attachments.Attachments.size(); ++k)
+                if (a.Attachments.Attachments[k].TextureFormat != b.Attachments.Attachments[k].TextureFormat)
+                    return false;
+            return true;
+        };
+        for (size_t k = 0; k < m_ScenePool.size(); ++k)
+            if (m_ScenePool[k].Scene && sameSpec(m_ScenePool[k].Scene->GetSpecification(), spec))
+            {
+                m_SceneFramebuffer = m_ScenePool[k].Scene;
+                m_ResolvedFramebuffer = m_ScenePool[k].Resolved;
+                m_ScenePool.erase(m_ScenePool.begin() + (std::ptrdiff_t)k);
+                break;
+            }
+        m_ScenePool.erase(std::remove_if(m_ScenePool.begin(), m_ScenePool.end(), [](const PooledScene& p) { return !p.Scene; }), m_ScenePool.end());
+        if (!m_SceneFramebuffer)
         {
-            FramebufferSpecification resolved = spec;
-            resolved.Samples = 1;
-            m_ResolvedFramebuffer = Framebuffer::Create(resolved);
+            m_SceneFramebuffer = Framebuffer::Create(spec);
+            if (samples > 1)
+            {
+                FramebufferSpecification resolved = spec;
+                resolved.Samples = 1;
+                m_ResolvedFramebuffer = Framebuffer::Create(resolved);
+            }
         }
 
         const uint32_t halfW = std::max(width / 2, 1u);
@@ -457,6 +570,13 @@ namespace Conqueror
         CreateTarget(m_Temp2, width, height, GL_RGBA8);
 
         // EQAA / CSAA çerçeve tamponu (sahne hedefinin eklerinin kapsam örnekli kopyası)
+        if (m_CoverageFramebuffer)
+        {
+            m_CoveragePool.push_back({ m_CoverageFramebuffer, m_CoverageRenderbuffers, m_CoverageFormats, m_CoverageWidth, m_CoverageHeight,
+                                       m_CoverageSamples, m_CoverageColorSamples, m_CoverageNV, m_PoolClock });
+            m_CoverageFramebuffer = 0;
+            m_CoverageRenderbuffers.clear();
+        }
         DestroyCoverageFramebuffer();
         m_CoverageSamples = 0;
         if (m_WantCoverageSamples > 0)
@@ -485,6 +605,24 @@ namespace Conqueror
         if (m_HasAlbedo) formats.push_back(GL_RGBA8);
         if (m_HasShadowMask) formats.push_back(GL_R8);
         if (m_HasIndirect) formats.push_back(GL_RGBA16F);
+        for (size_t k = 0; k < m_CoveragePool.size(); ++k)
+        {
+            auto& c = m_CoveragePool[k];
+            if (c.W == width && c.H == height && c.Coverage == coverage && c.Color == color && c.NV == m_CoverageNV && c.Formats == formats)
+            {
+                m_CoverageFramebuffer = c.Fbo;
+                m_CoverageRenderbuffers = c.Rbs;
+                m_CoverageColorSamples = color;
+                m_CoverageFormats = formats;
+                m_CoverageWidth = width;
+                m_CoverageHeight = height;
+                m_CoveragePool.erase(m_CoveragePool.begin() + (std::ptrdiff_t)k);
+                return true;
+            }
+        }
+        m_CoverageFormats = formats;
+        m_CoverageWidth = width;
+        m_CoverageHeight = height;
         glCreateFramebuffers(1, &m_CoverageFramebuffer);
         std::vector<GLenum> drawBuffers;
         for (size_t i = 0; i <= formats.size(); ++i)
@@ -1256,8 +1394,15 @@ namespace Conqueror
         return m_SceneFramebuffer ? m_SceneFramebuffer->GetColorAttachmentRendererID(2) : 0;
     }
 
+    namespace { bool s_RebuildSync = true; }
+    void PostProcessStack::SetRebuildSync(bool on) { s_RebuildSync = on; }
+    bool PostProcessStack::GetRebuildSync() { return s_RebuildSync; }
+
     void PostProcessStack::EndScene()
     {
+        ++m_PoolClock;
+        if (!m_TargetPool.empty() || !m_ScenePool.empty() || !m_CoveragePool.empty())
+            TrimTargetPools(false);
         // Sahne hedefleri yeniden kurulduktan sonraki 3 karede, sahne çizildikten sonra GPU'nun bitirmesi beklenir. AMD Polaris
         // (radeonsi, Mesa 25.3) bu karelerde bazı nesneleri ekran karoları (16 px dama) ya da bant halinde çizmiyordu: TAA <-> FSAA,
         // pencere boyutu ya da Stop ile hedefler yeniden kurulunca küplerin orta sırası, merdiven yok, arkadaki duvar görünüyordu
@@ -1270,7 +1415,7 @@ namespace Conqueror
         if (m_SyncAfterRebuild > 0)
         {
             --m_SyncAfterRebuild;
-            if (RendererAPI::GetBackend() == RendererAPI::Backend::OpenGL)
+            if (RendererAPI::GetBackend() == RendererAPI::Backend::OpenGL && s_RebuildSync)
                 glFinish();
         }
         if (m_SampleShading)

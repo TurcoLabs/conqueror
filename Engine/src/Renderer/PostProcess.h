@@ -91,6 +91,9 @@ namespace Conqueror
         // döngüsünün kalanı (yerel TAA 15, %67 TAAU / FSR 2 17); gerekmezse 0. cameraCut: sebep kamera kesmesi (oyun sırasında
         // ışınlanma: oyunda takılma olmasın diye çağıran atlayabilir). Bayrak okununca temizlenir
         uint32_t TakeTemporalWarmup(bool* cameraCut = nullptr);
+        // r.RebuildSync: sahne hedefleri yeniden kurulduktan sonraki ilk çizimlerde GPU'nun bitirmesi beklenir (EndScene; AMD Polaris önlemi)
+        static void SetRebuildSync(bool on);
+        static bool GetRebuildSync();
         // 291: düzenleyicide kamera dururken bir nesne silinip / gizlenip arkası açıldıysa (objectsVanished, Renderer3D::HasVanishedObjects) aynı
         // karede çizilecek titreşim döngüsünün kalanı: açılan alan ilk karede tek titreşimli düşük çözünürlüklü örnekten oluşuyor, sekiz karede
         // oturuyordu (silinen küpün arkasında duvarın üst kenarı ve karo çizgileri birkaç kare merdivenli / bulanık). Yalnız kamera dururken ve
@@ -372,6 +375,19 @@ namespace Conqueror
         bool m_CoverageNV = false;                                 // CSAA (NV) mı EQAA (AMD) mı
         uint32_t m_CoverageFramebuffer = 0;
         std::vector<uint32_t> m_CoverageRenderbuffers;
+        std::vector<uint32_t> m_CoverageFormats;
+        uint32_t m_CoverageWidth = 0, m_CoverageHeight = 0;
+        // Hedef havuzu (347 / 350 / 346): yeniden kurulan sahne hedefleri, EQAA / CSAA kapsam tamponları ve efekt hedefleri hemen
+        // silinmez; aynı boyut ve biçim yeniden istenince yenisi ayrılmadan kullanılır. Bkz. EnsureTargets
+        struct PooledTarget { RenderTarget Rt; uint32_t Format = 0; uint64_t Bytes = 0; uint32_t Clock = 0; };
+        struct PooledScene { std::shared_ptr<Framebuffer> Scene, Resolved; uint32_t Clock = 0; };
+        struct PooledCoverage { uint32_t Fbo = 0; std::vector<uint32_t> Rbs; std::vector<uint32_t> Formats; uint32_t W = 0, H = 0, Coverage = 0, Color = 0; bool NV = false; uint32_t Clock = 0; };
+        std::vector<PooledTarget> m_TargetPool;
+        std::vector<PooledScene> m_ScenePool;
+        std::vector<PooledCoverage> m_CoveragePool;
+        uint32_t m_PoolClock = 0;      // EndScene sayacı (havuzdaki hedefin yaşı)
+        bool m_PoolDisabled = false;   // yıkıcıda hedefler gerçekten silinir
+        void TrimTargetPools(bool all);
         bool m_TXAA = false, m_WantTXAA = false;                   // MSAA + TAA (titreşim MSAA ile birlikte)
         bool m_MultisampleTAA = false, m_WantMultisampleTAA = false;   // Temporal Stability: MSAA / CSAA / EQAA / RGSS / SGSSAA + TAA çözümü
         bool IsSceneDrawTarget(uint32_t framebuffer) const;        // bu kare sahnenin çizildiği çerçeve tamponu (EQAA / CSAA: kapsam örnekli olan)

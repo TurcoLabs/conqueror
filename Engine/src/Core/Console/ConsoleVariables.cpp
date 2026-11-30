@@ -16,6 +16,7 @@
 #include "Core/Tiering/QualitySettings.h"
 #include "Core/Time/TimeManager.h"
 #include "Renderer/RenderSettings.h"
+#include "Renderer/PostProcess.h"
 #include "Renderer/AntiAliasing.h"
 #include "Scene/Scene.h"
 #include "Scripting/ScriptRuntime.h"
@@ -513,6 +514,9 @@ namespace Conqueror
         AddValue("r.VSync", "Vertical sync on/off", CVarType::Bool,
             []() { return Application::Exists() && Application::Get().GetWindow().IsVSync() ? std::string("1") : std::string("0"); },
             [](const std::string& t) { bool b; if (!ParseBool(t, b) || !Application::Exists()) return false; Application::Get().GetWindow().SetVSync(b); return true; });
+        AddValue("r.RebuildSync", "Wait for the GPU after the scene render targets are rebuilt (AMD Polaris / radeonsi workaround, on by default)", CVarType::Bool,
+            []() { return std::string(PostProcessStack::GetRebuildSync() ? "1" : "0"); },
+            [](const std::string& t) { bool b; if (!ParseBool(t, b)) return false; PostProcessStack::SetRebuildSync(b); return true; });
         AddValue("t.MaxFPS", "Frame rate limit (0 = unlimited)", CVarType::Int,
             []() { return std::to_string(ProjectSettings::Quality().TargetFrameRate); },
             [](const std::string& t) { int i; if (!ParseInt(t, i)) return false; ProjectSettings::Quality().TargetFrameRate = std::max(0, i); return true; });

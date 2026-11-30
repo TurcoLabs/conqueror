@@ -1,0 +1,162 @@
+# template: fps
+# 347 / 350 / 346: FSR AA + NIS <-> EQAA gibi iç çözünürlüğü ve sahne hedeflerini değiştiren AA geçişlerinde AMD Polaris'te (radeonsi,
+# Mesa 25.3) geçişten sonraki 1-15 karede bazen bir kare piramitsiz, duvarsız ve merdivensiz çiziliyordu (yalnız gölgeleri kalıyordu).
+# Silinen hedeflerin belleği sürücünün önbelleğinden kısa sürede yeni hedeflere veriliyordu; hedefler artık havuzda bekletilip aynı biçim /
+# boyut geri istenince yeniden kullanılır. Hedefler ilk kez kurulurken eski önlem (yeniden kurulumdan sonraki 3 çizimde GPU'yu
+# beklemek, r.RebuildSync) açıktır; havuz dolduktan sonra kapatılır ve kayıt boyunca yalnız havuz denenir (ilk ayırmada önlemsiz bozulur). Zamansal kararlılık katmanı kapalı (EQAA geçmişsiz): bozuk kare doğrudan gösterilir (önlemsiz ve havuzsuz yapıda
+# her koşuda aynı 3 kare: EQAA'ya geçişten 5, 7 ve 9 kare sonra). Ölçü: kayıtta (her karede, yalnız Game görünümü)
+# art arda iki karede piramit bölgesinde 40 seviyeden çok değişen piksel sayısının en çoğu: sağlam geçişlerde 32-72, bozuk karede ~18000
+timeout 500
+wait 40
+entity move Player -2 0.9 5.5
+focus Game
+cvar r.TemporalStability 0
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+play
+wait 30
+script set Player@FirstPersonShooter yaw float 0
+script set Player@FirstPersonShooter pitch float -4
+wait 120
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+wait 30
+cvar r.RebuildSync 0
+record_start png fixed fps=60 out={work}/aasw347
+wait 20
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+cvar r.AntiAliasing 9
+cvar r.Upscaler 0
+wait 12
+cvar r.AntiAliasing 26
+cvar r.Upscaler 3
+wait 16
+wait 20
+record_stop
+wait 5
+cvar r.RebuildSync 1
+image_seq_changes {work}/aasw347 20 580 380 120 660 330 diff 40 max 2000
+quit

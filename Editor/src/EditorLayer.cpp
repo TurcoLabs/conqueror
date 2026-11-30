@@ -7561,7 +7561,8 @@ namespace Conqueror::Editor
             if (limit >= 0.0f && hf > limit) { err = std::string("over the limit: ") + line; return false; }
             return true;
         });
-        // image_seq_changes <prefix> <first> <last> x0 y0 x1 y1 [diff n] [max m]: screenshot_frames dizisinde (önek_N.png) art arda iki kare
+        // image_seq_changes <prefix|kayıt klasörü> <first> <last> x0 y0 x1 y1 [diff n] [max m]: screenshot_frames dizisinde (önek_N.png) ya da
+        // record_start png kaydında art arda iki kare
         // arasında bölgede n seviyeden (varsayılan 8) çok değişen piksel sayısının en çoğu ve toplamı; max verilirse en çok sayı onu aşınca FAIL
         // (356: kamera dururken küpün gökyüzüne bakan kenarı dört karede bir parlıyordu)
         Automation::RegisterCommand("image_seq_changes", [](const Args& a, std::string& err) {
@@ -7582,7 +7583,7 @@ namespace Conqueror::Editor
             for (int f = first; f <= last; ++f)
             {
                 int w = 0, h = 0, n = 0;
-                unsigned char* d = stbi_load((a[1] + "_" + std::to_string(f) + ".png").c_str(), &w, &h, &n, 1);
+                unsigned char* d = stbi_load(framePath(f).c_str(), &w, &h, &n, 1);
                 if (!d)
                 {
                     prev.clear();
@@ -7593,6 +7594,27 @@ namespace Conqueror::Editor
                 if (!prev.empty() && w == pw && h == ph)
                 {
                     long count = 0;
+            // <prefix> bir klasörse record_start'ın (png) en yeni Recording_* alt klasöründeki frame_NNNNNN.png kareleri okunur: kayıt
+            // her karede okunur ve screenshot_frames gibi pencereyi değil yalnız Game görünümünü yazar (347: geçiş bozukluğu testi)
+            std::string recordingDir;
+            {
+                std::error_code ec;
+                if (std::filesystem::is_directory(a[1], ec))
+                {
+                    for (const auto& entry : std::filesystem::directory_iterator(a[1], ec))
+                        if (entry.is_directory() && entry.path().filename().string().rfind("Recording_", 0) == 0 &&
+                            entry.path().string() > recordingDir)
+                            recordingDir = entry.path().string();
+                    if (recordingDir.empty()) { err = "no Recording_* folder in " + a[1]; return false; }
+                }
+            }
+            auto framePath = [&](int f) {
+                if (recordingDir.empty())
+                    return a[1] + "_" + std::to_string(f) + ".png";
+                char name[32];
+                std::snprintf(name, sizeof(name), "frame_%06d.png", f);
+                return (std::filesystem::path(recordingDir) / name).string();
+            };
                     for (int y = std::max(y0, 0); y < std::min(y1, h); ++y)
                         for (int x = std::max(x0, 0); x < std::min(x1, w); ++x)
                         {
